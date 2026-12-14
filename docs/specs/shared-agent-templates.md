@@ -190,7 +190,7 @@ Rendering never touches the home directory, and installing never renders anythin
 - An invalid agent source stops the install with the generator's error.
 - A dry run still generates `generated/` in the clone, which installs nothing by itself, and changes nothing in the home directory.
 - For Xorc, a clone at `~/.agents` needs nothing.
-  For a clone anywhere else, when Xorc's configuration directory exists (`$XDG_CONFIG_HOME/xorc`, or `~/.config/xorc` when that variable is empty), the installers link `AGENTS.md` and each skill into `~/.agents` one at a time, and `agent_sources/` as a whole, so an agent added to the clone appears without reinstalling and a `/model` write lands in the clone.
+  For a clone anywhere else, when Xorc's configuration directory exists (`$XORC_ROOT/config`, else `$XDG_CONFIG_HOME/xorc`, else `~/.config/xorc`), the installers link `AGENTS.md` and each skill into `~/.agents` one at a time, and `agent_sources/` as a whole, so an agent added to the clone appears without reinstalling and a `/model` write lands in the clone.
   `AGENTS.override.md` holds this repository's own rules and is never linked; `--no-xorc`, or `-NoXorc` in PowerShell, skips the step.
 
 Every destination stays a real directory the tool owns.
@@ -243,4 +243,4 @@ Each target's contract rests on these sources, which fix the design baseline rat
   Whether web search stays available to a read-only custom agent is not yet verified.
 - Cursor: the [subagent documentation](https://cursor.com/docs/subagents), as retrieved on 2026-09-25.
 - Hermes: Hermes Agent v0.21.0 and its [personality](https://hermes-agent.nousresearch.com/docs/user-guide/features/personality/) and [delegation](https://hermes-agent.nousresearch.com/docs/user-guide/features/delegation) documentation.
-- Xorc: the `main` branch of `https://gitlab.com/cypher_zero/xorc` at `c05631f4ce8dcdd534b221b7da82e75a402d732c`, in `docs/tech_specs/personas.md`, `docs/tech_specs/inference/model_selection.md`, and `internal/personas/` for personas and models, and `internal/config/agent_instructions.go`, `internal/config/config_paths.go`, and `internal/skills/discover.go` for what it reads from `~/.agents` and where its configuration lives.
+- Xorc: the `main` branch of the Xorc repository at `c05631f4ce8dcdd534b221b7da82e75a402d732c`, in `docs/tech_specs/personas.md`, `docs/tech_specs/inference/model_selection.md`, and `internal/personas/` for personas and models, and `internal/config/agent_instructions.go`, `internal/config/config_paths.go`, and `internal/skills/discover.go` for what it reads from `~/.agents` and where its configuration lives.

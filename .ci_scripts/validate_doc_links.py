@@ -15,12 +15,15 @@ import re
 import sys
 from pathlib import Path
 
+from tracked_skills import is_stray, untracked_entries
+
 INLINE_LINK_PATTERN = re.compile(r"\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 HEADING_PATTERN = re.compile(r"^(#{1,6})\s+(.*?)\s*$")
 HTML_ANCHOR_PATTERN = re.compile(r"<a\s+id=\"([^\"]+)\"")
 FENCE_PATTERN = re.compile(r"^\s*(```|~~~)")
 
 SKIPPED_DIRS = {
+    ".cache",
     ".git",
     ".markdownlint-repo",
     ".markdownlint-rules",
@@ -31,6 +34,8 @@ SKIPPED_DIRS = {
     "tmp",
     "wip",
 }
+# Claude Code's untracked synced-skill cache, never part of this repository's documentation.
+SYNCED_SKILLS = ("skills", "synced")
 EXTERNAL_SCHEMES = ("http://", "https://", "mailto:", "tel:", "ftp://")
 
 
@@ -87,10 +92,18 @@ def extract_links(path: Path) -> list[tuple[int, str]]:
 
 
 def discover_markdown(root: Path) -> list[Path]:
-    """Return every Markdown file under the root, skipping generated directories."""
+    """Return every Markdown file under the root, skipping generated directories.
+
+    skills/ entries git does not track, such as external skills, are skipped too.
+    """
+    skills_root = root / "skills"
+    untracked = untracked_entries(skills_root) if skills_root.is_dir() else []
     found: list[Path] = []
     for path in sorted(root.rglob("*.md")):
-        if any(part in SKIPPED_DIRS for part in path.relative_to(root).parts):
+        parts = path.relative_to(root).parts
+        if any(part in SKIPPED_DIRS for part in parts) or parts[:2] == SYNCED_SKILLS or is_stray(path):
+            continue
+        if any(path.is_relative_to(entry) for entry in untracked):
             continue
         found.append(path)
     return found

@@ -190,7 +190,7 @@ Xorc reads `~/.agents` directly: `AGENTS.md` as global instructions, `skills/` a
 It does not load `~/.agents/AGENTS.override.md`, so this repository's own rules stay with the repository.
 A clone at `~/.agents` needs no installer link, package copy, or YAML setting.
 
-Xorc does not look anywhere else, so for a clone elsewhere the installers expose it at `~/.agents` when Xorc's configuration directory exists (`$XDG_CONFIG_HOME/xorc`, or `~/.config/xorc` when that variable is empty):
+Xorc does not look anywhere else, so for a clone elsewhere the installers expose it at `~/.agents` when Xorc's configuration directory exists (`$XORC_ROOT/config`, else `$XDG_CONFIG_HOME/xorc`, else `~/.config/xorc`):
 
 - `AGENTS.md` and each skill are linked into `~/.agents` one at a time, like every other tool's links, so anything else there is left alone.
 - `agent_sources/` is linked as a whole, so an agent added to the clone appears without reinstalling, and a model Xorc saves with `/model` is written into the clone.
@@ -205,7 +205,7 @@ For a single project, skill-name precedence is:
 
 1. Project `.xorc/skills/`.
 2. Project `.agents/skills/`.
-3. Xorc's configured native global skills directory, defaulting to `$XDG_CONFIG_HOME/xorc/skills/`.
+3. Xorc's native global skills directory, `skills/` in its configuration directory.
 4. Global `~/.agents/skills/`.
 5. Xorc built-in skills.
 6. Enabled product-specific foreign skills, currently project `.cursor/skills/`.
@@ -214,7 +214,7 @@ The first valid candidate wins; definitions do not merge.
 Multi-project workspaces also include their member-project roots before global roots.
 Xorc watches shared skill roots for changes, while active skills remain bound to their selected source rather than silently switching to a new same-name winner.
 
-The supported Xorc global configuration root for this integration is `$XDG_CONFIG_HOME/xorc`, falling back to `~/.config/xorc` when `XDG_CONFIG_HOME` is unset.
+The Xorc configuration directory for this integration is `$XORC_ROOT/config` when `XORC_ROOT` is set, else `$XDG_CONFIG_HOME/xorc`, falling back to `~/.config/xorc` when `XDG_CONFIG_HOME` is empty or relative.
 `XORC_CONFIG`, when present, selects a custom configuration file, primarily for testing and custom configurations; it is not a fully supported relocation mechanism for all global artifacts.
 Current instruction discovery can follow that file's directory while other artifacts retain their XDG root.
 Do not infer skill, persona, or instruction installation destinations from `XORC_CONFIG`; this integration writes none of them.
@@ -244,6 +244,35 @@ Current compatibility boundaries are deliberate:
 
 Xorc's shared-configuration proposal, draft 470, is deferred; this integration does not depend on its proposed runtime adapters or configuration keys.
 [Shared Agent Templates](docs/specs/shared-agent-templates.md) specifies how each tool's agents come from the shared sources.
+
+### External Skills
+
+Skills from other repositories can be installed beside this repository's own, without forking it or committing anything.
+List their folders in `~/.config/dotagents/external-skills.yaml`, or `external-skills.yaml` at the repository root, which git ignores; [`external-skills.example.yaml`](external-skills.example.yaml) shows the format.
+Both installers link each external skill into `skills/` before linking skills into the tools, so every tool sees it.
+
+- This repository's tracked skills always win a name clash; a source with a `prefix` installs a clashing skill as a renamed copy instead of skipping it.
+- A `skills/` link that another tool manages, such as an `omarchy-*` link, is skipped with a warning and never removed.
+- Each entry, and each such link, is recorded in a marked block of `.git/info/exclude`, so `git status` stays clean, and an entry the configuration no longer lists is removed on the next install.
+- The repository's checks skip every `skills/` entry git does not track.
+- External skills need Python; without it the installers skip them with a notice.
+
+Only local `path:` sources are supported so far.
+[External Skills](docs/draft_specs/external-skills.md) specifies the rules, including the `url:` sources planned next.
+
+### Private Forks
+
+A private fork follows public `main` and adds private skills and notes that are never published.
+`just private-fork-setup <private-remote-url>` adds the private remote, configures the private branch, installs a `pre-push` hook that refuses to send private commits to the public repository, and copies the [private-fork templates](templates/private-fork/README.md), including a GitLab sync job; it never commits or pushes.
+Add `--public-url <https-url>` when the public remote uses an ssh alias or another URL with no clear HTTPS form.
+
+- Skills in `private-skills/<name>/` are installed by both installers with no configuration, through the external-skills mechanism.
+  `just private-skill-new <name>` creates one from a skeleton that passes the skill gates.
+- A private folder named like a tracked skill overrides it with a full `SKILL.md`, or extends it with a `SKILL.addendum.md` that is merged into a generated copy under `.cache/private-skills/`; the tracked skill is never edited.
+  The installers link the private version into every tool and into Xorc's native skills root, and print a notice for Hermes, which reads `skills/` directly.
+- `just ci` validates private skills and merged copies with the same gates as tracked skills.
+
+[Private Forks](docs/draft_specs/private-forks.md) specifies the branch model, the sync, and the push guards.
 
 ### Cursor CLI Configuration Location
 
@@ -277,7 +306,8 @@ Dry runs, unchanged files, and files first created by the current install produc
 - [docs/docs_standards/](docs/docs_standards/README.md) - skill, agent, and Markdown authoring standards.
 - [docs/specs/](docs/specs/README.md) - specifications for implemented designs.
 - [.ci_scripts/](.ci_scripts/README.md) - standard-library validation helpers, the agent generator, their unit tests, and the Python lint requirements.
-- [scripts/](scripts/install.sh) - the installers, and the settings step the Bash installer runs.
+- [scripts/](scripts/install.sh) - the installers, the settings step the Bash installer runs, the external and private skills helpers both installers run, and the private-fork setup and scaffold commands.
+- [templates/private-fork/](templates/private-fork/README.md) - generic templates a private fork copies.
 - [claude/](claude/statusline-command.sh) - Claude Code configuration kept in this repository and linked into `~/.claude`.
 - [cursor/](cursor/statusline-command.sh) - Cursor CLI configuration kept in this repository and linked into `~/.cursor`.
 - [justfile](justfile) - setup, install, lint, and validation entry points.

@@ -3,10 +3,13 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import tempfile
 import unittest
 from pathlib import Path
 
+from git_test_support import write_strays
 import validate_doc_links
 
 
@@ -50,6 +53,28 @@ class LinkValidationTest(unittest.TestCase):
     def test_missing_file_link_fails(self) -> None:
         source = self.write("README.md", "# Root\n")
         self.assertIn("does not exist", self.check(source, "docs/missing.md") or "")
+
+    def test_synced_skill_cache_is_not_checked(self) -> None:
+        self.write("README.md", "# Root\n")
+        self.write("skills/alpha/SKILL.md", "# Alpha\n")
+        self.write("skills/synced/vendor/SKILL.md", "# Vendor\n\n[gone](missing.md)\n")
+        self.write("docs/synced/README.md", "# Kept\n")
+        found = validate_doc_links.discover_markdown(self.root)
+        self.assertEqual([p.relative_to(self.root).as_posix() for p in found],
+                         ["README.md", "docs/synced/README.md", "skills/alpha/SKILL.md"])
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(validate_doc_links.main([str(self.root)]), 0)
+
+    def test_generated_copies_in_the_cache_are_not_checked(self) -> None:
+        self.write("README.md", "# Title\n")
+        self.write(".cache/private-skills/x/SKILL.md", "# X\n\n[missing](missing.md)\n")
+        names = [path.name for path in validate_doc_links.discover_markdown(self.root)]
+        self.assertEqual(names, ["README.md"])
+
+    def test_files_that_systems_drop_are_not_documents(self) -> None:
+        self.write("README.md", "# Title\n")
+        write_strays(self.root)
+        self.assertEqual(validate_doc_links.discover_markdown(self.root), [self.root / "README.md"])
 
     def test_known_anchor_passes(self) -> None:
         source = self.write("README.md", "# Root\n\n## Quick Start\n\nText.\n")
