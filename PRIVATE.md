@@ -20,7 +20,7 @@ Private commits only add files under private-only paths and never edit a file th
 
 - Private skills go in `private-skills/<name>/`; create one with `just private-skill-new <name>`.
 - Private Python roots go in `.ci_scripts/extra_python_roots`.
-- The sync is the GitHub workflow `.github/workflows/sync-tista-main.yml`, a path public `main` never contains.
+- The sync is the GitHub workflow `.github/workflows/sync-tista-main.yml` and the local script `.private-fork/sync-local.sh`, paths public `main` never contains.
 - `private-skills/tista-brand-voice/` holds the TISTA brand voice skill.
 
 ## First Pushes
@@ -39,6 +39,17 @@ That push starts the `CI` workflow, so a synced commit is checked after it lands
 When the merge conflicts, `tista-main` is left unchanged: the public commit goes to an `upstream-sync/<date>-<sha>` branch, a pull request into `tista-main` is opened, and the run fails.
 The workflow pushes with the `SYNC_TOKEN` secret, a token of a user the `main blocked` ruleset lets update `main`, with contents, pull requests and workflows write on this repository.
 The parent's `Sync fork` workflow stays disabled on this fork.
+
+### Local Sync
+
+Until `SYNC_TOKEN` is set, the workflow skips with a notice, and `.private-fork/sync-local.sh` runs the same steps on the owner's machine with the owner's git credentials.
+It works in its own clone under `~/.cache/dotagents-private-fork-sync`, reads the remotes from the `dotagents.privateFork.*` git config, and opens a conflict pull request with `gh`.
+
+- Run `.private-fork/sync-local.sh` to sync once.
+- Run `.private-fork/sync-local.sh install` to run it daily through a macOS launchd agent, and `.private-fork/sync-local.sh uninstall` to remove it.
+- The log is `~/Library/Logs/dotagents-private-fork-sync.log`, and a failure posts a desktop notification.
+
+Once `SYNC_TOKEN` is set, the workflow syncs again and the local run finds nothing to do; uninstall the agent then.
 
 ## When the Sync Fails
 

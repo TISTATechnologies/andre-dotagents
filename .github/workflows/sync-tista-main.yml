@@ -17,7 +17,9 @@
 # Pushes use the SYNC_TOKEN secret: a token of a user the "main blocked"
 # ruleset lets update main, with contents, pull requests and workflows write
 # on this repository. GITHUB_TOKEN and deploy keys are refused whenever an
-# upstream commit changes a workflow file.
+# upstream commit changes a workflow file. Until that secret exists the job
+# skips with a notice, and .private-fork/sync-local.sh runs the same sync on
+# the owner's machine with the owner's own credentials.
 
 name: Sync tista-main
 
@@ -51,8 +53,9 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$SYNC_TOKEN" ]; then
-            echo "::error::Set the SYNC_TOKEN secret; see the comment at the top of this workflow."
-            exit 1
+            echo "::notice::SYNC_TOKEN is not set, so this run skips; .private-fork/sync-local.sh syncs the fork instead."
+            echo "Skipped: SYNC_TOKEN is not set; the local sync in .private-fork/sync-local.sh runs instead." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898237+github-actions[bot]@users.noreply.github.com"
