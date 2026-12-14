@@ -1,31 +1,29 @@
-# Bring this fork's main up to date with the parent repository's main, then
-# rebase tista-main onto it, so the TISTA default branch is every upstream
-# change followed by its own TISTA-only commits.
-# Not paired with GitLab: it reads the parent through GitHub's API and pushes
-# to this GitHub fork.
+# Daily (and on-demand) sync of this fork from its parent, following the
+# private-fork pattern in docs/draft_specs/private-forks.md; PRIVATE.md is the
+# fork's own guide. GitHub-only: it replaces the parent's "Sync fork", which
+# stays disabled on this fork.
 #
-# Triggers: a daily run and on-demand runs. Schedules fire only from the
-# default branch, and this file lives on tista-main, so tista-main must be the
-# default for it to run.
+# - main is an exact mirror of the parent's main. It moves by fast-forward,
+#   or by a leased reset when the parent rewrites main.
+# - tista-main is main plus private-only paths. It takes main by fast-forward
+#   or by a merge commit, and is only ever pushed plainly, never forced.
+# - A merge conflict leaves tista-main unchanged: the parent's commit goes to
+#   an upstream-sync/<date>-<sha> branch, a pull request into tista-main is
+#   opened, and the run fails.
 #
-# It replaces the parent's "Sync fork" workflow, which is disabled on this
-# fork: that one syncs main with GITHUB_TOKEN, which GitHub refuses whenever an
-# upstream commit changes a workflow file. This one pushes over SSH with a
-# write-enabled deploy key whose private half is the SYNC_DEPLOY_KEY secret,
-# and pins GitHub's published host key rather than trusting the first one seen.
+# The push to tista-main starts the CI workflow, so a synced commit is checked
+# after it lands rather than before, as the GitLab template does.
 #
-# main only ever fast-forwards to the parent's main; when this fork's main has
-# commits the parent lacks, the run fails without pushing. Both branches go in
-# one atomic push, each forced with a lease, so a push made while this runs is
-# never overwritten; the run fails instead. A rebase conflict fails the run
-# without pushing anything. Resolve it by rebasing tista-main onto main locally
-# and force-pushing the result.
+# Pushes use the SYNC_TOKEN secret: a token of a user the "main blocked"
+# ruleset lets update main, with contents, pull requests and workflows write
+# on this repository. GITHUB_TOKEN and deploy keys are refused whenever an
+# upstream commit changes a workflow file.
 
 name: Sync tista-main
 
 on:
   schedule:
-    - cron: "53 7 * * *"
+    - cron: "41 7 * * *"
   workflow_dispatch:
 
 permissions:
@@ -37,7 +35,7 @@ concurrency:
 
 jobs:
   sync:
-    name: Sync main and rebase tista-main
+    name: Mirror main and merge it into tista-main
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -46,13 +44,23 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Rebase onto the parent's main
-        id: rebase
+      - name: Sync
         env:
-          GH_TOKEN: ${{ github.token }}
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
         run: |
+          set -euo pipefail
+          if [ -z "$SYNC_TOKEN" ]; then
+            echo "::error::Set the SYNC_TOKEN secret; see the comment at the top of this workflow."
+            exit 1
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898237+github-actions[bot]@users.noreply.github.com"
+          # The token stays out of the remote URL and the log.
+          git config --local credential.helper \
+            '!f() { echo username=x-access-token; echo "password=${SYNC_TOKEN}"; }; f'
+          remote="https://github.com/${GITHUB_REPOSITORY}.git"
+
           parent=$(gh api "repos/${GITHUB_REPOSITORY}" --jq '.parent.full_name // empty')
           if [ -z "$parent" ]; then
             echo "::error::${GITHUB_REPOSITORY} is not a fork, so there is no parent to sync from."
@@ -60,86 +68,43 @@ jobs:
           fi
           git fetch --no-tags "https://github.com/${parent}.git" main
           upstream=$(git rev-parse FETCH_HEAD)
-          git fetch origin main tista-main
-          main_before=$(git rev-parse origin/main)
-          tista_before=$(git rev-parse origin/tista-main)
-          {
-            echo "upstream=${upstream}"
-            echo "main_before=${main_before}"
-            echo "tista_before=${tista_before}"
-          } >> "$GITHUB_OUTPUT"
+          short=${upstream:0:7}
+          mirror_before=$(git ls-remote "$remote" refs/heads/main | cut -f1)
+          private_before=$(git ls-remote "$remote" refs/heads/tista-main | cut -f1)
+          git fetch --no-tags "$remote" main tista-main
+          git reset --hard "$private_before"
 
-          if ! git merge-base --is-ancestor "$main_before" "$upstream"; then
-            echo "This fork's main has commits that ${parent} main does not. Nothing was pushed." \
-              | tee -a "$GITHUB_STEP_SUMMARY"
-            echo "::error::main has diverged from ${parent} main; see the job summary."
-            exit 1
-          fi
-          if [ "$main_before" != "$upstream" ]; then
-            echo "update_main=true" >> "$GITHUB_OUTPUT"
+          # 1. The mirror follows the parent exactly.
+          if [ "$mirror_before" = "$upstream" ]; then
+            echo "main is already at ${short}." | tee -a "$GITHUB_STEP_SUMMARY"
+          elif git merge-base --is-ancestor "$mirror_before" "$upstream"; then
+            git push "$remote" "${upstream}:refs/heads/main"
+            echo "Fast-forwarded main to ${short}." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            git push --force-with-lease="refs/heads/main:${mirror_before}" "$remote" "${upstream}:refs/heads/main"
+            echo "The parent rewrote main; reset the mirror to ${short} with a lease." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
+          # 2. tista-main takes the mirror by fast-forward or merge, never by rebase.
           if git merge-base --is-ancestor "$upstream" HEAD; then
+            echo "tista-main already contains ${short}; nothing to push." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          if ! git rebase "$upstream"; then
-            {
-              echo "Rebasing tista-main onto main conflicts in:"
-              git diff --name-only --diff-filter=U | sed 's/^/- /'
-              echo
-              echo "Nothing was pushed. Rebase tista-main onto main locally, resolve, and force-push."
-            } | tee -a "$GITHUB_STEP_SUMMARY"
-            git rebase --abort
-            echo "::error::Rebase conflict between main and tista-main; see the job summary."
+          if ! git merge --no-edit -m "Merge public main ${short} into tista-main" "$upstream"; then
+            git merge --abort
+            branch="upstream-sync/$(date -u +%Y-%m-%d)-${short}"
+            if git ls-remote --exit-code "$remote" "refs/heads/${branch}" >/dev/null; then
+              echo "${branch} already exists from an earlier run; no second pull request." | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              git push "$remote" "${upstream}:refs/heads/${branch}"
+              gh pr create --repo "$GITHUB_REPOSITORY" --base tista-main --head "$branch" \
+                --title "Merge public main ${short} into tista-main" \
+                --body "The scheduled merge of public main ${short} into tista-main conflicts, so tista-main was not changed. A private commit edits a shared file. Merge main into tista-main locally, move that edit to a private-only path as PRIVATE.md describes, run just ci, push tista-main, then close this pull request. Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            fi
+            echo "::error::Merging main ${short} into tista-main conflicts; see the job summary."
             exit 1
           fi
-          echo "update_tista=true" >> "$GITHUB_OUTPUT"
 
-      - name: Push main and tista-main
-        env:
-          SYNC_DEPLOY_KEY: ${{ secrets.SYNC_DEPLOY_KEY }}
-          UPSTREAM: ${{ steps.rebase.outputs.upstream }}
-          MAIN_BEFORE: ${{ steps.rebase.outputs.main_before }}
-          TISTA_BEFORE: ${{ steps.rebase.outputs.tista_before }}
-          UPDATE_MAIN: ${{ steps.rebase.outputs.update_main }}
-          UPDATE_TISTA: ${{ steps.rebase.outputs.update_tista }}
-        run: |
-          if [ -z "$SYNC_DEPLOY_KEY" ]; then
-            echo "::error::Set the SYNC_DEPLOY_KEY secret to the private half of a write-enabled deploy key."
-            exit 1
-          fi
-          key_file="${RUNNER_TEMP}/sync_deploy_key"
-          known_hosts="${RUNNER_TEMP}/known_hosts"
-          trap 'rm -f "$key_file"' EXIT
-          (umask 077 && printf '%s\n' "$SYNC_DEPLOY_KEY" | sed '/^[[:space:]]*$/d' > "$key_file")
-          # GitHub's published ed25519 host key (gh api meta --jq .ssh_keys).
-          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" \
-            > "$known_hosts"
-          export GIT_SSH_COMMAND="ssh -i ${key_file} -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${known_hosts}"
-          remote="git@github.com:${GITHUB_REPOSITORY}.git"
-
-          leases=()
-          refspecs=()
-          if [ "$UPDATE_MAIN" = "true" ]; then
-            leases+=("--force-with-lease=main:${MAIN_BEFORE}")
-            refspecs+=("${UPSTREAM}:refs/heads/main")
-          fi
-          if [ "$UPDATE_TISTA" = "true" ]; then
-            leases+=("--force-with-lease=tista-main:${TISTA_BEFORE}")
-            refspecs+=("HEAD:refs/heads/tista-main")
-          fi
-
-          if [ ${#refspecs[@]} -eq 0 ]; then
-            # Nothing to push; a dry run still proves the key has write access.
-            git push --dry-run "$remote" HEAD:refs/heads/tista-main
-            echo "main and tista-main are already based on the parent's main ${UPSTREAM:0:7}; nothing to push." \
-              | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          git push --atomic "${leases[@]}" "$remote" "${refspecs[@]}"
-          if [ "$UPDATE_MAIN" = "true" ]; then
-            echo "Fast-forwarded main to ${UPSTREAM:0:7} (was ${MAIN_BEFORE:0:7})." | tee -a "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ "$UPDATE_TISTA" = "true" ]; then
-            echo "Rebased tista-main onto ${UPSTREAM:0:7} (was ${TISTA_BEFORE:0:7})." | tee -a "$GITHUB_STEP_SUMMARY"
-          fi
+          # 3. A plain push: Git refuses it if tista-main moved during the run.
+          git push "$remote" "HEAD:refs/heads/tista-main"
+          echo "Merged main ${short} into tista-main." | tee -a "$GITHUB_STEP_SUMMARY"
