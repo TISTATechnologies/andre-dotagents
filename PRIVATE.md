@@ -20,7 +20,6 @@ Private commits only add files under private-only paths and never edit a file th
 
 - Private skills go in `private-skills/<name>/`; create one with `just private-skill-new <name>`.
 - Private Python roots go in `.ci_scripts/extra_python_roots`.
-- The sync is the GitHub workflow `.github/workflows/sync-tista-main.yml`, a path public `main` never contains.
 - `private-skills/tista-brand-voice/` holds the TISTA brand voice skill.
 
 ## First Pushes
@@ -33,11 +32,13 @@ The sync needs both branches to exist on `tista`, so push them once by hand:
 
 ## Sync
 
-The scheduled workflow `Sync tista-main` runs daily and on demand.
+The local runner syncs this fork daily at 07:30 from this machine, with your own git credentials, so no CI token is needed.
+`just private-fork-sync install` set it up; `just private-fork-sync status` shows the schedule and the last log lines, and `just private-fork-sync run` syncs once.
+It works in its own clone under `~/.cache/dotagents/private-fork-sync/`, never in this one.
 It moves `main` to public `main`, by fast-forward or by a leased reset when public `main` was rewritten, then fast-forwards or merges `main` into `tista-main` and pushes it with a plain push.
 That push starts the `CI` workflow, so a synced commit is checked after it lands.
-When the merge conflicts, `tista-main` is left unchanged: the public commit goes to an `upstream-sync/<date>-<sha>` branch, a pull request into `tista-main` is opened, and the run fails.
-The workflow pushes with the `SYNC_TOKEN` secret, a token of a user the `main blocked` ruleset lets update `main`, with contents, pull requests and workflows write on this repository.
+When the merge conflicts, `tista-main` is left unchanged: the public commit goes to an `upstream-sync/<date>-<sha>` branch, `gh` opens a pull request into `tista-main`, and the run fails with a desktop alert.
+Pushing `main` needs a user the `main blocked` ruleset lets update it.
 The parent's `Sync fork` workflow stays disabled on this fork.
 
 ## When the Sync Fails
@@ -46,7 +47,7 @@ The parent's `Sync fork` workflow stays disabled on this fork.
 2. Run `git merge tista/main`.
 3. Move any private edit of a shared file to a private-only path.
 4. Run `just ci`, then `git push`.
-5. Close the pull request the workflow opened without merging it.
+5. Close the pull request the sync opened without merging it.
 
 ## Push Guards
 
