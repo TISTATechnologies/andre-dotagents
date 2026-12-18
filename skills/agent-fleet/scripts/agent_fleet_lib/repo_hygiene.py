@@ -7,12 +7,12 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TextIO
 
-from . import cli_tolerance
+from . import admiral_role, cli_tolerance
 from .errors import FleetError
 from .hygiene import GitRunner, hygiene_report
 from .lockfile import locked
 from .names import FLEET_SYNONYMS, require_name
-from .paths import config_dir
+from .paths import config_dir, state_home
 from .policy import PolicyStore
 from .workroot import resolve_work_root
 from .yamlio import atomic_write, dump_yaml
@@ -22,7 +22,13 @@ DEFAULT_WORKTREE_CAP = 20
 OVER_CAP_EXIT = 3
 
 
+INPUT_EXAMPLE = """branch-cap: 20
+worktree-cap: 20
+"""
+
+
 def _cap(text: str) -> int:
+    """Parse a --branch-cap or --worktree-cap value, which must be zero or more."""
     value = int(text)
     if value < 0:
         raise argparse.ArgumentTypeError("a cap must be zero or more")
@@ -30,9 +36,11 @@ def _cap(text: str) -> int:
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
+    """Parse the repo-hygiene command line."""
     synonyms = {**FLEET_SYNONYMS, "--max-branches": "--branch-cap", "--max-worktrees": "--worktree-cap",
                 "--output": "--result"}
-    parser = cli_tolerance.TolerantParser(prog="repo_hygiene.py", synonyms=synonyms,
+    parser = cli_tolerance.TolerantParser(
+        input_example=INPUT_EXAMPLE, prog="repo_hygiene.py", synonyms=synonyms,
                                           description="Count branches and worktrees per declared repository.",
                                           epilog=f"Exit status: 0 when every repository is within its caps, 1 "
                                                  f"when a repository could not be counted or on any other error, and "
@@ -40,26 +48,21 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--branch-cap", type=_cap, help=f"Branch cap (default: policy, else {DEFAULT_BRANCH_CAP})")
     parser.add_argument("--worktree-cap", type=_cap,
                         help=f"Worktree cap (default: policy, else {DEFAULT_WORKTREE_CAP})")
-    parser.add_argument("--fleet", help="Count every lead's work area from this fleet's policy")
+    parser.add_argument("--fleet", help="Count every captain's work area from this fleet's policy")
     parser.add_argument("--result", help="Also write the YAML here; a relative path is under $XDG_STATE_HOME")
     return cli_tolerance.parse(parser, argv)
 
 
-def state_home(env: Mapping[str, str], home: Path) -> Path:
-    """Return $XDG_STATE_HOME, or ~/.local/state."""
-    return Path(env["XDG_STATE_HOME"]) if env.get("XDG_STATE_HOME") else home / ".local" / "state"
-
-
 def fleet_report(args: argparse.Namespace, env: Mapping[str, str], home: Path, git: GitRunner) -> dict:
-    """Count the repositories of every lead in the fleet policy, with caps from coordinator.hygiene."""
+    """Count the repositories of every captain in the fleet policy, with caps from quartermaster.hygiene."""
     policy = PolicyStore(config_dir(env, home, require_name("fleet", args.fleet))).load_valid()
-    caps = (policy.get("coordinator") or {}).get("hygiene") or {}
+    caps = admiral_role.infrastructure(policy).get("hygiene") or {}
     branch_cap = caps.get("branch_cap", DEFAULT_BRANCH_CAP) if args.branch_cap is None else args.branch_cap
     worktree_cap = caps.get("worktree_cap", DEFAULT_WORKTREE_CAP) if args.worktree_cap is None else args.worktree_cap
     repos = []
-    for lead in policy["leads"]:
-        for entry in hygiene_report(Path(lead["work_area"]), git, branch_cap, worktree_cap)["repos"]:
-            repos.append({"lead": lead["name"], **entry})
+    for captain in policy["captains"]:
+        for entry in hygiene_report(Path(captain["work_area"]), git, branch_cap, worktree_cap)["repos"]:
+            repos.append({"captain": captain["name"], **entry})
     return {"repos": repos}
 
 
@@ -73,7 +76,7 @@ def build_report(args: argparse.Namespace, env: Mapping[str, str], cwd: Path, gi
 
 
 def write_result(text: str, result: str, env: Mapping[str, str]) -> None:
-    """Write the result file the coordinator wake instance reads, under the lock."""
+    """Write the result file the quartermaster wake instance reads, under the lock."""
     path = Path(result)
     if not path.is_absolute():
         path = state_home(env, Path(env.get("HOME") or Path.home())) / path

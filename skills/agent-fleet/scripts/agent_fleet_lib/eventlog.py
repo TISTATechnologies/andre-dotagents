@@ -1,4 +1,4 @@
-"""The coordinator event log's one writer: append one quoted line, validate, restore on failure, rotate."""
+"""The quartermaster event log's one writer: append one quoted line, validate, restore on failure, rotate."""
 
 from __future__ import annotations
 
@@ -7,34 +7,36 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import noidle_log, yaml_lite
+from . import admiral_role, noidle_log, yaml_lite
 from .errors import FleetError
+from .heartbeat import ISO_FORMAT
 from .lockfile import locked, prune_backups
 from .yamlio import atomic_write
 
 EVENT_LOG = "event_log.yaml"
 DEFAULT_MAX_ENTRIES = 2000
+DEFAULT_KEEP = 10
 
 
 @dataclass(frozen=True)
 class Limits:
-    """Rotation limits from policy: coordinator.event_log.max_entries and backups.keep."""
+    """Rotation limits from policy: quartermaster.event_log.max_entries and backups.keep."""
 
     max_entries: int = DEFAULT_MAX_ENTRIES
-    keep: int = 10
+    keep: int = DEFAULT_KEEP
 
 
 def limits(policy: dict | None) -> Limits:
     """Return the rotation limits from a policy, or the defaults."""
     policy = policy or {}
-    coordinator = policy.get("coordinator") or {}
-    return Limits(max_entries=int((coordinator.get("event_log") or {}).get("max_entries", DEFAULT_MAX_ENTRIES)),
-                  keep=int((policy.get("backups") or {}).get("keep", 10)))
+    quartermaster = admiral_role.infrastructure(policy)
+    return Limits(max_entries=int((quartermaster.get("event_log") or {}).get("max_entries", DEFAULT_MAX_ENTRIES)),
+                  keep=int((policy.get("backups") or {}).get("keep", DEFAULT_KEEP)))
 
 
 def stamp(now: float) -> str:
     """Return a UTC ISO 8601 timestamp to the second."""
-    return datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.fromtimestamp(now, timezone.utc).strftime(ISO_FORMAT)
 
 
 def entries(text: str) -> list[str]:
@@ -83,7 +85,31 @@ def backups(path: Path) -> list[Path]:
     return sorted(path.parent.glob(f"{path.name}.bak-*-rotate"))
 
 
+def read_retained(path: Path) -> list[str]:
+    """Snapshot every retained event oldest first under the writer's lock, so rotation cannot hide an outcome."""
+    with locked(path):
+        paths = [*backups(path), *([path] if path.is_file() else [])]
+        return [line for source in paths for line in _read(source)]
+
+
+def read_since(path: Path, since: float) -> list[str]:
+    """Return the log's lines, after its newest rotated backup's when the log was started after since, so a window
+    reaching back to since sees the lines a rotation moved out (Desktop Notifications, Levels)."""
+    lines = _read(path) if path.is_file() else []
+    kept = backups(path)
+    if kept and _rotated_at(path, kept[-1]) > since:
+        return [*_read(kept[-1]), *lines]
+    return lines
+
+
+def _rotated_at(path: Path, backup: Path) -> float:
+    """Return when a backup was rotated out, from its name: <log>.bak-<YYYYmmddTHHMMSS>-<sequence>-rotate."""
+    second = backup.name.removeprefix(f"{path.name}.bak-")[:15]
+    return datetime.strptime(second, "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc).timestamp()
+
+
 def _read(path: Path) -> list[str]:
+    """Return the lines of one event log file, with a read failure as FleetError."""
     try:
         return entries(path.read_text(encoding="utf-8"))
     except OSError as error:

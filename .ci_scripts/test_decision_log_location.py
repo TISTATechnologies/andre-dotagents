@@ -22,13 +22,15 @@ class ContextTests(LogTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.fleet = self.root / "Alpha Fleet"
-        (self.fleet / "agent_files" / "lead").mkdir(parents=True)
-        (self.fleet / "agent_files" / "_todos").mkdir()
+        (self.fleet / "agents" / "captain").mkdir(parents=True)
+        (self.fleet / "agents" / "_data").mkdir()
+        (self.fleet / "agents" / "fleet-config.yaml").write_text(
+            "agents:\n  captain:\n    purpose: Captains.\n    kind: pi\n", encoding="utf-8")
         self.inside = self.fleet / "repos" / "app"
         self.inside.mkdir(parents=True)
         self.outside = self.root / "elsewhere"
         self.outside.mkdir()
-        self.fleet_log = self.fleet / "agent_files" / "lead" / "decisions.yaml"
+        self.fleet_log = self.fleet / "agents" / "_data" / "decisions.yaml"
 
     def context(self, env: dict, cwd: Path, strict: bool = False):
         return location.Context({"XDG_CONFIG_HOME": os.environ["XDG_CONFIG_HOME"], **env}, cwd, strict)
@@ -47,8 +49,8 @@ class ContextTests(LogTestCase):
                 self.assertEqual(self.context(env, cwd).log_path(None), expected)
         self.assertEqual(self.context({}, self.outside).log_path(Path("given")), Path("given"))
 
-    def test_work_root_without_agent_files_is_an_error(self) -> None:
-        with self.assertRaisesRegex(errors.DecisionLogError, "holds no agent_files"):
+    def test_work_root_without_agents_is_an_error(self) -> None:
+        with self.assertRaisesRegex(errors.DecisionLogError, "holds no agents"):
             self.context({"AGENT_WORK_ROOT": str(self.outside)}, self.inside).log_path(None)
 
     def test_strict_mode_refuses_the_per_user_log(self) -> None:
@@ -60,7 +62,7 @@ class ContextTests(LogTestCase):
     def test_default_log_ids(self) -> None:
         xdg = Path(os.environ["XDG_DATA_HOME"]) / "decision-log" / "decisions.yaml"
         env = {"XDG_DATA_HOME": os.environ["XDG_DATA_HOME"]}
-        self.assertEqual(self.context(env, self.inside).default_log_id(xdg), "coordinator")
+        self.assertEqual(self.context(env, self.inside).default_log_id(xdg), "quartermaster")
         self.assertEqual(self.context(env, self.inside).default_log_id(self.fleet_log), "alpha-fleet")
         self.assertEqual(self.context({**env, "FLEET_MONITOR_FLEET": "Beta_1"}, self.inside)
                          .default_log_id(self.fleet_log), "beta_1")
@@ -71,21 +73,21 @@ class ContextTests(LogTestCase):
         with self.assertRaisesRegex(errors.DecisionLogError, "cannot derive"):
             location.derive_log_id("!!!")
         self.assertEqual(location.check_log_id("a.b_c-1"), "a.b_c-1")
-        for bad in ("Upper", "-lead", "has space", ""):
+        for bad in ("Upper", "-captain", "has space", ""):
             with self.subTest(bad=bad), self.assertRaises(errors.DecisionLogError):
                 location.check_log_id(bad)
 
     def test_recorded_by(self) -> None:
-        lead = self.fleet / "agent_files" / "lead"
+        captain = self.fleet / "agents" / "captain"
         cases = (
             ({}, self.outside, {"pane": "outside herdr"}),
-            ({"HERDR_PANE_ID": "p_7"}, lead, {"pane": "p_7", "agent": "lead"}),
-            ({}, lead / "sub", {"pane": "outside herdr", "agent": "lead"}),
-            ({}, self.fleet / "agent_files" / "_todos", {"pane": "outside herdr"}),
-            ({}, self.fleet / "agent_files", {"pane": "outside herdr"}),
+            ({"HERDR_PANE_ID": "p_7"}, captain, {"pane": "p_7", "agent": "captain"}),
+            ({}, captain / "sub", {"pane": "outside herdr", "agent": "captain"}),
+            ({}, self.fleet / "agents" / "_data", {"pane": "outside herdr"}),
+            ({}, self.fleet / "agents", {"pane": "outside herdr"}),
             ({}, self.inside, {"pane": "outside herdr"}),
         )
-        (lead / "sub").mkdir()
+        (captain / "sub").mkdir()
         for env, cwd, expected in cases:
             with self.subTest(env=env, cwd=cwd):
                 self.assertEqual(self.context(env, cwd).recorded_by(), expected)

@@ -42,18 +42,17 @@ class TableTests(unittest.TestCase):
                 self.assertEqual(getattr(parsed(build(), argv), dest), value)
 
     def test_kickoff(self) -> None:
-        self.check(kickoff.build_parser, [(["--agent", "coder"], "agent", "coder"),
-                                          (["--name", "coder"], "agent", "coder"),
-                                          (["--fleet-config", "f.yaml"], "config", "f.yaml"),
+        self.check(kickoff.build_parser, [(["--fleet-config", "f.yaml"], "config", "f.yaml"),
                                           (["--fleet-name", "alpha"], "fleet", "alpha")])
+        for option in ("--as", "--agent", "--name"):
+            with self.subTest(option=option), self.assertRaises(SystemExit):
+                parsed(kickoff.build_parser(), [option, "coder"])
 
     def test_fleet_monitor_policy(self) -> None:
         self.check(policy_cli.build_parser, [
             (["show", "--fleet", "alpha"], "fleet", "alpha"), (["--fleet-name", "alpha", "show"], "fleet", "alpha"),
             (["get", "k", "--fleet-name", "alpha"], "fleet", "alpha"),
             (["set", "k", "--from-file", "v.txt"], "file", Path("v.txt")),
-            (["local", "add", "--backend-name", "gpu", "--pattern", "x"], "backend", "gpu"),
-            (["local", "add", "--backend", "gpu", "--pattern", "x"], "name_pattern", "x"),
             (["notional-gate", "s", "--kind", "pi", "--model", "m", "--reasoning-effort", "high"], "effort", "high"),
             (["notional-gate", "s", "--kind", "pi", "--model", "m", "--effort", "e", "--budget-pool", "p"], "pool",
              "p"),
@@ -148,17 +147,14 @@ class KickoffDefaultTests(unittest.TestCase):
 
 
 class PolicyUsageTests(unittest.TestCase):
-    def test_local_add_pairing_errors_keep_exit_1(self) -> None:
+    def test_local_command_is_not_recognized(self) -> None:
         env = {**NO_XDG_ENV, "FLEET_MONITOR_FLEET": "alpha"}
-        for argv, message in ((["--kind", "pi"], "the following arguments are required: --model"),
-                              (["--pattern", "x", "--model", "m"], "--model goes with --kind, not --name-pattern")):
-            with self.subTest(argv=argv):
-                code, _, err = call_main(policy_cli.main, ["local", "add", "--backend", "gpu", *argv],
-                                         lambda out, err: policy_cli.Io(env=env, home=Path("/nonexistent"),
-                                                                        now=datetime.now, out=out, err=err))
-                self.assertEqual(code, 1)
-                self.assertIn(message, err)
-                self.assertIn("Example: fleet_monitor_policy.py local add --backend gpu", err)
+        code, _, err = call_main(policy_cli.main, ["local", "add", "--backend", "gpu", "--pattern", "x"],
+                                 lambda out, err: policy_cli.Io(env=env, home=Path("/nonexistent"),
+                                                                now=datetime.now, out=out, err=err))
+        self.assertNotEqual(code, 0)
+        self.assertIn("local", err)
+        self.assertNotIn("seats.local", err)
 
     def test_notional_gate_word_errors_keep_exit_1(self) -> None:
         env = {**NO_XDG_ENV, "FLEET_MONITOR_FLEET": "alpha"}

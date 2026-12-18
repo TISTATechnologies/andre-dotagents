@@ -6,6 +6,7 @@ what happened, why, and the target's real status when the command returned.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import sys
@@ -13,7 +14,7 @@ import time
 from argparse import Namespace
 from typing import Any, Callable
 
-from . import cli_tolerance, handoff, pending
+from . import cli_tolerance, handoff, long_message, pending
 from .backoff import DEFAULT_PROMPT_WAIT, delays
 from .checks import (
     check_herdr_env,
@@ -38,8 +39,9 @@ from .exit_codes import (
     EXIT_SUCCESS,
     EXIT_TARGET_ERROR,
 )
-from .message import FLEET_MONITOR_ROLE, MULTI_LINE_KINDS, fit_line_breaks, format_message, validate_message
+from .message import FLEET_MONITOR_NAME, MULTI_LINE_KINDS, fit_line_breaks, format_message, validate_message
 from .runner import HerdrRunner
+from .sender import resolve_sender
 from .steer import Steerer, steer_method
 
 Report = dict[str, Any]
@@ -52,7 +54,7 @@ RECHECK = "recheck"
 # Refusals that say the profile or detection does not fit the target, not that the target is busy.
 # Only these let --raw-fallback (tier 3) send; see references/safe-send.md.
 RAW_FALLBACK_REASONS = {"no_profile", "unrecognized_chrome", "target_missing"}
-# Kinds whose herdr agent prompt is verified to deliver a multi-line message as one bracketed paste.
+# An exact herdr pane ID, such as w1:p2, as opposed to an agent name.
 PANE_ID = re.compile(r"^w[0-9A-Za-z]+:p[0-9A-Za-z]+$")
 
 NEXT_STEPS = {
@@ -79,7 +81,7 @@ NEXT_STEPS = {
 }
 
 
-class WaitTimeout(Exception):
+class WaitTimeout(cli_tolerance.ToolError):
     """The wait ran out while the target kept refusing."""
 
     def __init__(self, last: SendError):
@@ -126,10 +128,12 @@ class Waiter:
 class Target:
     """A resolved target and the latest observation of it."""
 
-    def __init__(self, runner: HerdrRunner, args: Namespace, pane_id: str, agent_kind: str,
-                 undetected: str | None = None):
+    def __init__(self, runner: HerdrRunner, args: Namespace, pane_id: str, agent_kind: str, *,
+                 undetected: str | None = None, name: str = ""):
         self.runner = runner
         self.requested = args.target
+        # The herdr agent name, which addresses the agent's inbox; the request itself when herdr gave none.
+        self.name = name or args.target
         self.pane_id = pane_id
         self.agent_kind = agent_kind
         self.tui_override = args.tui
@@ -172,7 +176,7 @@ class Target:
         self.observed = {"input": "unchecked"}
         self.raw_reason = None
         # The screen the passing check read, so the steer step can tell a new queued row from an old one.
-        self.screen_before: list[str] = []
+        self.screen_before = []
         if self.undetected:
             self._check_raw(self.undetected)
             return
@@ -245,7 +249,7 @@ def read_message_text(args: Namespace) -> str:
         except OSError as e:
             raise SendError(EXIT_INVALID_INPUT, f"Failed to read file: {e}") from e
 
-    return sys.stdin.read().strip()
+    return cli_tolerance.stdin_message().strip()
 
 
 def refusal_block(error: SendError | None) -> dict[str, Any] | None:
@@ -286,9 +290,11 @@ def _own_pane(args: Namespace) -> str | None:
 
 
 def _resolve(runner: HerdrRunner, args: Namespace) -> Target:
+    """Resolve args.target; with --raw-fallback, keep a target whose detection or profile refused for tier 3."""
     raw = bool(getattr(args, "raw_fallback", False))
     try:
-        pane_id, _, agent_kind = resolve_target(runner, args.target, args.expect_kind, _own_pane(args))
+        pane_id, name, agent_kind = resolve_target(
+            runner, args.target, args.expect_kind, _own_pane(args), dry_run=bool(getattr(args, "dry_run", False)))
     except SendError as e:
         # Tier 3 may reach a pane herdr no longer detects as an agent, but only by exact pane ID.
         if raw and e.reason == "target_missing" and PANE_ID.match(args.target or ""):
@@ -298,9 +304,9 @@ def _resolve(runner: HerdrRunner, args: Namespace) -> Target:
         load_tui_profile(agent_kind, args.tui)
     except SendError as e:
         if raw and e.reason == "no_profile":
-            return Target(runner, args, pane_id, agent_kind, undetected="no_profile")
+            return Target(runner, args, pane_id, agent_kind, undetected="no_profile", name=name)
         raise
-    return Target(runner, args, pane_id, agent_kind)
+    return Target(runner, args, pane_id, agent_kind, name=name)
 
 
 def _keeps_line_breaks(target: Target) -> bool:
@@ -446,7 +452,7 @@ def _new_record(target: Target, text: str, wait: float, args: Namespace) -> dict
         "tui": target.tui,
         "text": text,
         "sender_pane": _own_pane(args),
-        "from_role": args.from_role,
+        "from_name": args.from_name,
         "created": pending.iso(now),
         "expires": pending.iso(expires),
         "expires_ts": expires,
@@ -485,23 +491,21 @@ def run_prompt(args: Namespace, runner: HerdrRunner) -> tuple[Report, int]:
                 store.kill(record["message_id"], "target_gone")
         raise
     own_pane = _own_pane(args)
+    sender = None if args.no_header else resolve_sender(
+        runner, args.from_name, own_pane, external=args.external_caller, target=target.pane_id)
+    if sender is not None:
+        args.from_name = sender.full
+    validated, long_fields = _place(args, target, validated, own_pane, role=sender.role if sender else None)
     fitted = fit_line_breaks(validated, _keeps_line_breaks(target), sys.stderr)
-    text = format_message(fitted, args.from_role, own_pane, bool(args.reply), args.no_header,
-                          external=args.external_caller)
+    text = format_message(fitted, args.from_name, own_pane, bool(args.reply), args.no_header,
+                          external=args.external_caller, role=sender.role if sender else None)
     if args.dry_run:
         return _dry_run(args, target, text)
 
     wait = DEFAULT_PROMPT_WAIT if args.wait is None else args.wait
     store = pending.PaneStore(target.pane_id)
     store.sweep(time.time())
-    fleet_monitor = args.external_caller and args.from_role == FLEET_MONITOR_ROLE
-    short = len(fitted) < pending.MIN_REPEAT_LENGTH
-    existing = None if fleet_monitor or short else store.recent(text, args.from_role, time.time())
-    if existing is None:
-        existing = _new_record(target, text, wait, args)
-        store.save(existing)
-    else:
-        cli_tolerance.note_fix(sys.stderr, "returned the existing message, which already holds this request")
+    existing = _hold_prompt(args, target, store, text, fitted=fitted, wait=wait, extra=long_fields)
     delivery = Delivery(target, store, existing["message_id"], own_pane)
     waiter = Waiter(wait, args.interval, delivery.note_refusal)
     error, timed_out = None, False
@@ -518,8 +522,51 @@ def run_prompt(args: Namespace, runner: HerdrRunner) -> tuple[Report, int]:
         code = _hand_off(report, store)
     if args.external_caller:
         # herdr_send keeps no send log; the report on stdout is the record (the service's journal keeps it).
-        report.update(external_caller=True, from_role=args.from_role)
+        report.update(external_caller=True, from_name=args.from_name)
     return report, code
+
+
+def _place(args: Namespace, target: Target, text: str, own_pane: str | None, *,
+           role: str | None) -> tuple[str, dict[str, Any]]:
+    """Return text, or for content over the limit on its delivery path the REPORT pointer to its inbox file, with
+    the fields that let a retried prompt find the file again (cli-tolerance.md, Retried Commands)."""
+    unified = text.replace("\r\n", "\n").replace("\r", "\n")
+    sent = unified if _keeps_line_breaks(target) else cli_tolerance.fold_breaks(unified)
+    if not long_message.is_long(sent):
+        return text, {}
+    # The pointer's header is checked before the file is written, so a refused send leaves no inbox file.
+    format_message("REPORT:", args.from_name, own_pane, bool(args.reply), args.no_header,
+                   external=args.external_caller, role=role)
+    if unified != text:
+        cli_tolerance.note_fix(sys.stderr, "read carriage returns in --text as line feeds")
+    recipient = long_message.destination(target, own_pane)
+    digest = hashlib.sha256(unified.encode("utf-8")).hexdigest()
+    fields = {"long_digest": digest, "long_recipient": recipient.identity}
+    if not args.dry_run and not _repeat_exempt(args):
+        earlier = pending.PaneStore(target.pane_id).recent(digest, args.from_name, time.time(), field="long_digest")
+        if earlier is not None and earlier.get("long_pointer") and earlier.get("long_recipient") == recipient.identity:
+            return earlier["long_pointer"], {**fields, "long_pointer": earlier["long_pointer"]}
+    pointer = long_message.store(recipient, args.from_name, unified, bool(args.dry_run))
+    return pointer, {**fields, "long_pointer": pointer}
+
+
+def _repeat_exempt(args: Namespace) -> bool:
+    """Whether a repeat is always saved: the daemon's sends and --again."""
+    return (args.external_caller and (args.from_name or "").split("@", 1)[0].casefold() == FLEET_MONITOR_NAME
+            or bool(getattr(args, "again", False)))
+
+
+def _hold_prompt(args: Namespace, target: Target, store: pending.PaneStore, text: str, *, fitted: str,
+                 wait: float, extra: dict[str, Any]) -> dict[str, Any]:
+    """Save a new prompt, or reuse one delivered within the repeat window. --again always saves."""
+    short = len(fitted) < pending.MIN_REPEAT_LENGTH
+    existing = None if _repeat_exempt(args) or short else store.recent(text, args.from_name, time.time())
+    if existing is None:
+        existing = {**_new_record(target, text, wait, args), **extra}
+        store.save(existing)
+        return existing
+    cli_tolerance.note_fix(sys.stderr, "returned the existing message, which already holds this request")
+    return existing
 
 
 def _hand_off(report: Report, store: pending.PaneStore) -> int:
@@ -619,31 +666,31 @@ def run_pending_list(args: Namespace, runner: HerdrRunner) -> tuple[Report, int]
         store.sweep(time.time())
         panes.append({
             "pane_id": store.pane_id,
-            "waiting": [pending.summarize(r) for r in store.waiting() if _role_matches(r, args.from_role)],
-            "dead": [r for r in store.all_dead() if _role_matches(r, args.from_role)],
-            "sent": [r for r in store.all_sent() if _role_matches(r, args.from_role)],
+            "waiting": [pending.summarize(r) for r in store.waiting() if _role_matches(r, args.from_name)],
+            "dead": [r for r in store.all_dead() if _role_matches(r, args.from_name)],
+            "sent": [r for r in store.all_sent() if _role_matches(r, args.from_name)],
         })
     report = {"command": "pending list", "result": "listed", "exit_code": EXIT_SUCCESS, "panes": panes}
     return report, EXIT_SUCCESS
 
 
-def _role_matches(record: dict[str, Any], from_role: str | None) -> bool:
+def _role_matches(record: dict[str, Any], from_name: str | None) -> bool:
     """True when no role filter is set or the record was saved with that role (old records have none)."""
-    return from_role is None or record.get("from_role") == from_role
+    return from_name is None or pending.sender_matches(record.get("from_name"), from_name)
 
 
 def run_pending_drop(args: Namespace, runner: HerdrRunner) -> tuple[Report, int]:
-    """Drop saved messages by ID, or every waiting message for one target with --all or --from-role."""
-    bulk = args.all or args.from_role is not None
+    """Drop saved messages by ID, or every waiting message for one target with --all or --from."""
+    bulk = args.all or args.from_name is not None
     if bulk and not args.target:
-        raise SendError(EXIT_INVALID_INPUT, "--all or --from-role needs --target")
+        raise SendError(EXIT_INVALID_INPUT, "--all or --from needs --target")
     if not bulk and not args.message_ids:
-        raise SendError(EXIT_INVALID_INPUT, "Name message IDs to drop, or pass --target with --all or --from-role")
+        raise SendError(EXIT_INVALID_INPUT, "Name message IDs to drop, or pass --target with --all or --from")
     dropped, missing = [], list(args.message_ids)
     for store in _stores_for(runner, args.target):
         for record in store.waiting():
             message_id = record["message_id"]
-            selected = message_id in missing or (bulk and _role_matches(record, args.from_role))
+            selected = message_id in missing or (bulk and _role_matches(record, args.from_name))
             # kill claims by rename, so a message another caller is sending now is skipped, not dropped.
             if selected and store.kill(message_id, "dropped") is not None:
                 dropped.append(message_id)

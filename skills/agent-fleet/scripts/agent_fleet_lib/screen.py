@@ -16,7 +16,7 @@ from . import herdr_checks, herdr_errors
 
 @dataclass(frozen=True)
 class InputBox:
-    """What the lead's input box holds: empty, a draft, or unverifiable (with the reason)."""
+    """What the captain's input box holds: empty, a draft, or unverifiable (with the reason)."""
 
     empty: bool
     draft: str = ""
@@ -48,7 +48,7 @@ def is_compacting(tail: list[str], pattern: str) -> bool | None:
 
 
 def strip_self_updating(lines: list[str], patterns: list[str]) -> list[str]:
-    """Remove each stall_ignore match from every line and drop lines left blank (Q9)."""
+    """Remove each stall_ignore match from every line and drop lines left blank."""
     compiled = [re.compile(pattern) for pattern in patterns]
     kept = []
     for line in lines:

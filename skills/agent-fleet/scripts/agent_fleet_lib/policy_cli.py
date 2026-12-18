@@ -1,4 +1,4 @@
-"""fleet-monitor-policy: the one validating writer for the policy and the hang watch list (Q8, R-FLEET-034)."""
+"""fleet-monitor-policy: the one validating writer for the policy and the hang watch list (R-FLEET-034)."""
 
 from __future__ import annotations
 
@@ -6,16 +6,18 @@ import argparse
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
+from io import StringIO
 from pathlib import Path
 from typing import TextIO
 
-from . import backends, cli_tolerance, eventlog, file_repair, grant_cli, meter_cli, repair_kinds
+from . import cli_tolerance, quartermaster_role, eventlog, file_repair, grant_cli, meter_cli, repair_kinds
 from .errors import EXIT_ERROR, FleetError
 from .herdr import Herdr, Runner, subprocess_runner
 from .names import FLEET_SYNONYMS, default_fleet, require_fleet, require_name
 from .paths import config_dir, state_dir
-from .policy import (PolicyStore, add_local, backups_keep, get_key, parse_value, policy_errors, remove_local,
-                     render_wake_sample, set_key)
+from .policy import (PolicyStore, backups_keep, get_key, ignored_settings, parse_value, render_wake_sample,
+                     require_valid, set_key)
 from .watchlist import WatchEdit, edit_watch, load_watch, require_watch_entry
 from .yamlio import dump_yaml, plain
 
@@ -33,8 +35,19 @@ class Io:
     herdr_run: Runner = subprocess_runner
 
 
+INPUT_EXAMPLE = """watch:
+  add:
+    fleet: "alpha"
+    captain: "Captain"
+    name: "Coder"
+"""
+
+
 def build_parser() -> cli_tolerance.TolerantParser:
-    parser = cli_tolerance.TolerantParser(prog="fleet_monitor_policy.py", synonyms=FLEET_SYNONYMS,
+    """Return the fleet-monitor-policy parser with every subcommand."""
+    parser = cli_tolerance.TolerantParser(
+        input_example=INPUT_EXAMPLE, prog="fleet_monitor_policy.py", synonyms=FLEET_SYNONYMS,
+                                          checks_after_parse=True,
                                           description="Read and change the fleet-monitor policy and hang watch list "
                                                       "for one fleet.")
     parser.add_argument("--fleet", help="Fleet name (default: $FLEET_MONITOR_FLEET)")
@@ -51,22 +64,11 @@ def build_parser() -> cli_tolerance.TolerantParser:
     watch = sub.add_parser("watch", help="Show or edit the hang watch list")
     actions = watch.add_subparsers(dest="watch_command", required=True)
     for action in ("add", "remove"):
-        edit = actions.add_parser(action, help=f"{action.capitalize()} one agent under one lead")
-        edit.add_argument("lead")
+        edit = actions.add_parser(action, help=f"{action.capitalize()} one agent under one captain")
+        # The legacy destination remains a document input alias; help uses the canonical metavar.
+        edit.add_argument("lead", metavar="captain")
         edit.add_argument("name", help="An agent name, or pane:<pane id> for a seat herdr shows without a name")
     actions.add_parser("show", help="Print the hang watch list")
-    local = sub.add_parser("local", help="List, add, or remove whole seats.local entries")
-    local_actions = local.add_subparsers(dest="local_command", required=True)
-    local_actions.add_parser("list", help="Print the seats.local entries with their indexes")
-    add = local_actions.add_parser("add", synonyms={"--backend-name": "--backend", "--pattern": "--name-pattern"},
-                                   help="Append one seats.local entry")
-    add.add_argument("--backend", required=True, help="A backend name in the registry")
-    match = add.add_mutually_exclusive_group(required=True)
-    match.add_argument("--name-pattern", help="Shell-style pattern for the seat's herdr name")
-    match.add_argument("--kind", help="Agent kind; needs --model")
-    add.add_argument("--model", help="Model a seat of that kind runs; needs --kind")
-    remove = local_actions.add_parser("remove", help="Remove the entry at an index")
-    remove.add_argument("index", type=int)
     gate = sub.add_parser("notional-gate", synonyms={"--reasoning-effort": "--effort", "--budget-pool": "--pool"},
                           help="Ask whether a notional seat may open; exit 0 allowed, 3 denied")
     gate.add_argument("seat", help="The seat's herdr name")
@@ -75,25 +77,36 @@ def build_parser() -> cli_tolerance.TolerantParser:
     gate.add_argument("--effort", required=True)
     gate.add_argument("--pool", help="The budget pool a cloud seat draws on")
     grant_cli.add_arguments(sub.add_parser("grant", help="List, add, or remove budget grants"))
-    registry = sub.add_parser("backends", help="Show or check the backend registry")
-    registry_actions = registry.add_subparsers(dest="backends_command", required=True)
-    registry_actions.add_parser("show", help="Print the backend registry")
-    registry_actions.add_parser("check", help="Validate the backend registry and the seats.local backend names")
     return parser
 
 
+def _is_operator_only_key(key: str) -> bool:
+    """Return whether key is an operator-only budget setting (R-FLEET-051, R-FLEET-146)."""
+    parts = key.split(".")
+    if len(parts) >= 2 and parts[:2] == ["budget", "quiet_hours"]:
+        return True
+    if len(parts) >= 4 and parts[:2] == ["budget", "pools"] and parts[3] in ("allowance", "money"):
+        return True
+    return False
+
+
+def _refuse_operator_key(key: str, env: Mapping[str, str]) -> None:
+    """Refuse an operator-only budget key from inside a herdr pane."""
+    if env.get("HERDR_PANE_ID") and _is_operator_only_key(key):
+        raise FleetError(f"{key} is an operator-only setting and cannot be changed from inside a herdr pane")
+
+
 def _set(store: PolicyStore, args: argparse.Namespace, env: Mapping[str, str]) -> str:
+    """Set every KEY VALUE pair in one validated write, so a bad pair leaves the policy unchanged."""
     if args.file is not None:
+        _refuse_operator_key(args.assignments[0], env)
         return _set_file(store, args.assignments[0], args.file, env)
     pairs = []
     for key, raw in zip(args.assignments[0::2], args.assignments[1::2], strict=True):
         _refuse_grant_key(key)
+        _refuse_operator_key(key, env)
         pairs.append((key, parse_value(key, raw)))
-
-    def change(policy: dict) -> None:
-        _apply_pairs(policy, pairs, env)
-
-    store.edit(change)
+    store.edit(lambda policy: _apply_pairs(policy, pairs, env))
     return "".join(f"set {key} in {store.policy_path}\n" for key, _ in pairs)
 
 
@@ -109,6 +122,7 @@ def _set_file(store: PolicyStore, key: str, path: Path, env: Mapping[str, str]) 
 
 
 def _refuse_grant_key(key: str) -> None:
+    """Refuse a set of budget.grants, which only the guarded grant commands write."""
     if key == "budget.grants" or key.startswith("budget.grants."):
         raise FleetError("budget.grants is written only by: grant add and grant remove")
 
@@ -119,55 +133,29 @@ def _apply_pairs(policy: dict, pairs: list[tuple[str, object]], env: Mapping[str
         set_key(policy, key, value, env)
 
 
-def _check(store: PolicyStore) -> str:
-    errors = policy_errors(store.load())
-    if errors:
-        raise FleetError(f"invalid policy {store.policy_path}: " + "; ".join(errors))
+def _check(store: PolicyStore, env: Mapping[str, str], home: Path) -> str:
+    """Validate the policy and hang watch list and report quartermaster-role notes."""
+    loaded = require_valid(store.load(), str(store.policy_path))
     load_watch(store.hang_watch_path())
-    return f"policy OK: {store.policy_path}\n"
+    notes = quartermaster_role.check_notes(loaded, env, home) + ignored_settings(loaded)
+    extra = "".join(f"{note}\n" for note in notes)
+    return f"policy OK: {store.policy_path}\n{extra}"
 
 
-def _watch(store: PolicyStore, args: argparse.Namespace, now: datetime) -> str:
+def _watch(store: PolicyStore, args: argparse.Namespace, now: datetime, stream: TextIO) -> str:
+    """Print the hang watch list, or add or remove one entry; an edit names only a captain the policy has."""
     path = store.hang_watch_path()
     if args.watch_command == "show":
-        watch = load_watch(path)
+        reader = partial(file_repair.load_repaired, kind=repair_kinds.WATCH, tool="fleet_monitor_policy",
+                         stream=stream, dry_run=True)
+        watch = load_watch(path, reader=reader)
     else:
         policy = store.load_valid() if store.exists() else None
-        known = frozenset(lead["name"] for lead in policy["leads"]) if policy else None
+        known = frozenset(captain["name"] for captain in policy["captains"]) if policy else None
         keep = backups_keep(policy)
-        watch = edit_watch(path, WatchEdit(args.watch_command, require_name("lead", args.lead),
+        watch = edit_watch(path, WatchEdit(args.watch_command, require_name("captain", args.lead.lower()),
                                            require_watch_entry(args.name), now, keep, known))
     return dump_yaml(watch) if watch else "{}\n"
-
-
-def _backends(store: PolicyStore, command: str) -> str:
-    policy = store.load_valid()
-    path = backends.registry_path(policy, store.directory)
-    registry = backends.load_registry(path)
-    if command == "show":
-        return dump_yaml({"backends": registry})
-    unknown = backends.unknown_backends(policy, registry)
-    if unknown:
-        raise FleetError(f"seats.local names backends not in {path}: {', '.join(unknown)}")
-    return f"backend registry OK: {path}\n"
-
-
-def _local_entry(args: argparse.Namespace) -> dict:
-    if args.name_pattern is not None:
-        return {"backend": args.backend, "name_pattern": args.name_pattern}
-    return {"backend": args.backend, "kind": args.kind, "model": args.model}
-
-
-def _local(store: PolicyStore, args: argparse.Namespace) -> str:
-    if args.local_command == "list":
-        entries = (store.load_valid().get("seats") or {}).get("local") or []
-        return dump_yaml([{"index": index, **entry} for index, entry in enumerate(entries)]) if entries else "[]\n"
-    if args.local_command == "add":
-        entry = _local_entry(args)
-        store.edit(lambda policy: add_local(policy, entry))
-        return f"added seats.local entry for backend {args.backend} in {store.policy_path}\n"
-    store.edit(lambda policy: remove_local(policy, args.index))
-    return f"removed seats.local entry {args.index} in {store.policy_path}\n"
 
 
 def _set_usage(parser: cli_tolerance.TolerantParser, args: argparse.Namespace) -> None:
@@ -182,25 +170,39 @@ def _set_usage(parser: cli_tolerance.TolerantParser, args: argparse.Namespace) -
 
 
 def _check_arguments(parser: cli_tolerance.TolerantParser, args: argparse.Namespace) -> None:
-    """Report the notional-gate word errors and the local add pairing errors as usage errors, keeping exit code 1."""
+    """Report set usage errors and a notional-gate word error as usage errors, keeping exit code 1."""
     _set_usage(parser, args)
     word_error = meter_cli.gate_word_error(args) if args.command == "notional-gate" else None
     if word_error:
         parser.error(word_error, EXIT_ERROR)
-    if args.command != "local" or args.local_command != "add":
-        return
-    if args.name_pattern is not None and args.model is not None:
-        parser.error("--model goes with --kind, not --name-pattern", EXIT_ERROR)
-    if args.kind is not None and args.model is None:
-        parser.error("the following arguments are required: --model", EXIT_ERROR)
+
+
+def _writes_policy(args: argparse.Namespace) -> bool:
+    """Return whether the command explicitly changes policy.yaml."""
+    return args.command == "set" or (args.command == "grant" and args.grant_command != "list")
+
+
+def _writes_watch(args: argparse.Namespace) -> bool:
+    """Return whether the command explicitly changes the hang watch list."""
+    return args.command == "watch" and args.watch_command != "show"
 
 
 def _repair(store: PolicyStore, args: argparse.Namespace, err: TextIO) -> None:
-    """Repair the policy for every command that reads it, and the hang watch list for every watch command."""
-    if store.exists():
+    """Repair only a file the command explicitly requests to change."""
+    if _writes_policy(args) and store.exists():
         file_repair.load_repaired(store.policy_path, repair_kinds.POLICY, "fleet_monitor_policy", err)
-    if args.command == "watch" and store.hang_watch_path().is_file():
+    if _writes_watch(args) and store.hang_watch_path().is_file():
         file_repair.load_repaired(store.hang_watch_path(), repair_kinds.WATCH, "fleet_monitor_policy", err)
+
+
+def _policy_store(args: argparse.Namespace, edges: Io, fleet: str) -> PolicyStore:
+    """Resolve a read-only policy view, adopting a fleet folder only for an explicit mutation."""
+    if _writes_policy(args):
+        return PolicyStore(config_dir(edges.env, edges.home, fleet, adopt=True))
+    directory = config_dir(edges.env, edges.home, fleet, adopt=_writes_watch(args))
+    reader = partial(file_repair.load_repaired, kind=repair_kinds.POLICY, tool="fleet_monitor_policy",
+                     stream=edges.err, dry_run=True)
+    return PolicyStore(directory, reader=reader)
 
 
 def _grant(parser: cli_tolerance.TolerantParser, args: argparse.Namespace, store: PolicyStore, io: Io,
@@ -212,10 +214,12 @@ def _grant(parser: cli_tolerance.TolerantParser, args: argparse.Namespace, store
         if error:
             parser.error(error, EXIT_ERROR)
     herdr = Herdr(io.herdr_run)
-    return grant_cli.run(args, store, now, lambda policy, pool: grant_cli.guard(policy, pool, io.env, herdr), log)
+    return grant_cli.run(args, store, now,
+                         lambda policy, pool: grant_cli.guard(policy, pool, io.env, herdr, io.home), log)
 
 
-def run(args: argparse.Namespace, store: PolicyStore, now: datetime, env: Mapping[str, str]) -> str:
+def run(args: argparse.Namespace, store: PolicyStore, now: datetime, env: Mapping[str, str],
+        home: Path | None = None, *, err: TextIO | None = None) -> str:
     """Run one command and return what it prints."""
     if args.command == "show":
         return dump_yaml(store.load())
@@ -227,12 +231,8 @@ def run(args: argparse.Namespace, store: PolicyStore, now: datetime, env: Mappin
     if args.command == "prompt":
         return render_wake_sample(store.load_valid())
     if args.command == "check":
-        return _check(store)
-    if args.command == "local":
-        return _local(store, args)
-    if args.command == "backends":
-        return _backends(store, args.backends_command)
-    return _watch(store, args, now)
+        return _check(store, env, home or Path.home())
+    return _watch(store, args, now, err or StringIO())
 
 
 def main(argv: list[str], io: Io) -> int:
@@ -241,17 +241,18 @@ def main(argv: list[str], io: Io) -> int:
     args = cli_tolerance.parse(parser, argv)
     default_fleet(parser, args, io.env, io.err, EXIT_ERROR)
     _check_arguments(parser, args)
+    cli_tolerance.arguments_checked()
     try:
         fleet = require_fleet(args.fleet, io.env)
-        store = PolicyStore(config_dir(io.env, io.home, fleet))
+        store = _policy_store(args, io, fleet)
         _repair(store, args, io.err)
         if args.command == "notional-gate":
             return meter_cli.gate_main(args, meter_cli.Io(env=io.env, home=io.home, cwd=io.cwd, now=io.now,
-                                                          out=io.out, err=io.err))
+                                                          out=io.out, err=io.err), policy=store.load_valid())
         if args.command == "grant":
             io.out.write(_grant(parser, args, store, io, state_dir(io.env, io.home, fleet) / eventlog.EVENT_LOG))
         else:
-            io.out.write(run(args, store, io.now(), io.env))
+            io.out.write(run(args, store, io.now(), io.env, io.home, err=io.err))
     except (FleetError, file_repair.RepairError) as error:
         print(f"Error: {error}", file=io.err)
         return EXIT_ERROR if isinstance(error, file_repair.RepairError) else error.exit_code

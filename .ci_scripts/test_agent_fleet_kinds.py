@@ -25,7 +25,7 @@ def valid_kind(**changes: object) -> dict:
     spec = {
         "verified": False, "task_commands": {"new_precise": "/goal {brief}", "new_draft": "/goal",
                                              "redirect_running": "/goal {brief}", "resume_idle": "/goal"},
-        "relaunch_command": "x {session_uuid}", "state_field": "agent_status", "stall_ignore": [],
+        "state_field": "agent_status", "stall_ignore": [],
         "compacting": "", "goal_loop": True, "delivery": {"mode": "prompt"}, "session_source": "s", "notes": "n",
     }
     spec.update(changes)
@@ -63,16 +63,23 @@ class ShippedDataTests(unittest.TestCase):
                     checked += 1
         self.assertEqual(checked, 16)
 
-    def test_q3_corrections_are_recorded(self) -> None:
+    def test_built_in_kinds_carry_their_task_relaunch_interrupt_and_trust_commands(self) -> None:
         loaded = kinds.load_kinds(None)
         self.assertEqual(loaded["xorc"]["task_commands"], {"new_precise": "/goal {brief}", "new_draft": "{brief}",
                                                            "redirect_running": "{guidance}",
                                                            "resume_idle": "/goal resume"})
-        self.assertIn("--resume {session_uuid}", loaded["claude"]["relaunch_command"])
-        self.assertIn("-- resume {session_uuid}", loaded["codex"]["relaunch_command"])
-        self.assertIn("--resume={session_uuid}", loaded["cursor"]["relaunch_command"])
-        self.assertIn("--conversation={session_uuid}", loaded["agy"]["relaunch_command"])
-        self.assertIn("-r {session_uuid}", loaded["xorc"]["relaunch_command"])
+        self.assertTrue(all("relaunch_command" not in spec for spec in loaded.values()))
+        self.assertEqual(loaded["pi"]["session_args"], ["--session", "{session_uuid}"])
+        self.assertEqual(loaded["pi"]["setting_args"]["effort"], ["--thinking", "{effort}"])
+        self.assertEqual(loaded["claude"]["session_args"], ["--resume", "{session_uuid}"])
+        self.assertEqual(loaded["claude"]["setting_args"]["model"], ["--model", "{model}"])
+        self.assertEqual(loaded["codex"]["session_args"], ["resume", "{session_uuid}"])
+        self.assertNotIn("effort", loaded["codex"]["setting_args"])
+        self.assertEqual(loaded["cursor"]["session_args"], ["--resume", "{session_uuid}"])
+        self.assertNotIn("effort", loaded["cursor"]["setting_args"])
+        self.assertEqual(loaded["agy"]["session_args"], ["--conversation={session_uuid}"])
+        for name in ("xorc", "grok"):
+            self.assertNotIn("session_args", loaded[name])
         self.assertEqual({name: spec.get("interrupt_key", "")[:6] for name, spec in loaded.items() if name != "pi"},
                          {"claude": "Esc", "codex": "Esc", "cursor": "Esc", "agy": "Esc", "xorc": "Ctrl+C", "grok": ""})
         self.assertEqual({name: spec["trust"]["step"] for name, spec in loaded.items() if "trust" in spec},
@@ -169,12 +176,21 @@ class ValidationTests(unittest.TestCase):
     def test_unknown_key_fails(self) -> None:
         self.assert_invalid(valid_kind(colour="red"), "additional property")
 
+    def test_relaunch_command_is_refused_and_argument_templates_are_optional(self) -> None:
+        self.assert_invalid(valid_kind(relaunch_command="herdr agent start"), "relaunch_command")
+        kinds.validate_kinds({"agent_kinds": {"k": valid_kind(
+            session_args=["--resume", "{session_uuid}"],
+            setting_args={"model": ["--model", "{model}"], "effort": ["--effort", "{effort}"],
+                          "backend": ["--backend", "{backend}"]},
+            launch={"command": ["xorc"], "env": {"XDG_DATA_HOME": "{seat_dir}/data"}, "final_args": ["{home}"]},
+        )}})
+
 
 class OverrideTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.root = make_work_root(Path(self.tmp.name))
-        self.override = self.root / "agent_files" / "agent-kinds.yaml"
+        self.override = self.root / "agents" / "fleet-config.yaml"
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -183,29 +199,29 @@ class OverrideTests(unittest.TestCase):
         return kinds.load_kinds(workroot.config_for(NO_XDG_ENV, self.root, work_root=self.root).kinds)
 
     def test_override_replaces_one_key_and_keeps_the_rest(self) -> None:
-        self.override.write_text("agent_kinds:\n  claude:\n    compacting: 'Compacting'\n", encoding="utf-8")
+        self.override.write_text("kinds:\n  claude:\n    compacting: 'Compacting'\n", encoding="utf-8")
         loaded = self.load()
         self.assertEqual(loaded["claude"]["compacting"], "Compacting")
         self.assertEqual(loaded["claude"]["state_field"], "agent_status")
         self.assertEqual(loaded["pi"], kinds.load_kinds(None)["pi"])
 
     def test_override_adds_a_new_kind(self) -> None:
-        text = yamlio.dump_yaml({"agent_kinds": {"mine": valid_kind()}})
+        text = yamlio.dump_yaml({"kinds": {"mine": valid_kind()}})
         self.override.write_text(text, encoding="utf-8")
         self.assertIn("mine", self.load())
 
     def test_override_that_breaks_a_rule_fails(self) -> None:
-        self.override.write_text("agent_kinds:\n  codex:\n    stall_ignore: []\n", encoding="utf-8")
+        self.override.write_text("kinds:\n  codex:\n    stall_ignore: []\n", encoding="utf-8")
         with self.assertRaises(errors.FleetError):
             self.load()
 
     def test_override_kind_must_be_a_mapping(self) -> None:
-        self.override.write_text("agent_kinds:\n  codex: plain\n", encoding="utf-8")
+        self.override.write_text("kinds:\n  codex: plain\n", encoding="utf-8")
         with self.assertRaises(errors.FleetError):
             self.load()
 
     def test_override_section_must_be_a_mapping(self) -> None:
-        self.override.write_text("agent_kinds:\n  - codex\n", encoding="utf-8")
+        self.override.write_text("kinds:\n  - codex\n", encoding="utf-8")
         with self.assertRaises(errors.FleetError):
             self.load()
 
@@ -224,24 +240,24 @@ class WorkRootTests(unittest.TestCase):
     def test_env_wins_over_walk_up(self) -> None:
         other = make_work_root(Path(self.tmp.name) / "other")
         found = workroot.resolve_work_root({**NO_XDG_ENV, "AGENT_WORK_ROOT": str(other)},
-                                           self.root / "agent_files" / "coder")
+                                           self.root / "agents" / "coder")
         self.assertEqual(found, other.resolve())
 
-    def test_env_without_agent_files_fails(self) -> None:
+    def test_env_without_agents_fails(self) -> None:
         with self.assertRaises(errors.FleetError):
             workroot.resolve_work_root({**NO_XDG_ENV, "AGENT_WORK_ROOT": self.tmp.name}, self.root)
 
     def test_walk_up_from_home_and_from_repo_checkout(self) -> None:
         checkout = self.root / "repos" / "app" / "src"
         checkout.mkdir(parents=True)
-        for start in (self.root / "agent_files" / "coder", checkout):
+        for start in (self.root / "agents" / "coder", checkout):
             self.assertEqual(workroot.resolve_work_root(NO_XDG_ENV, start), self.root.resolve())
 
     def test_failure_names_both_sources(self) -> None:
         with self.assertRaises(errors.FleetError) as caught:
             workroot.resolve_work_root(NO_XDG_ENV, Path(self.tmp.name))
         self.assertIn("AGENT_WORK_ROOT", str(caught.exception))
-        self.assertIn("agent_files/", str(caught.exception))
+        self.assertIn("agents/", str(caught.exception))
 
 
 class PathAndNameTests(unittest.TestCase):
@@ -267,16 +283,16 @@ class PathAndNameTests(unittest.TestCase):
 
     def test_xdg_dirs(self) -> None:
         home = Path("/h")
-        self.assertEqual(paths.config_dir({}, home, "f"), Path("/h/.config/fleet-monitor/f"))
+        self.assertEqual(paths.config_dir({}, home, "f"), Path("/h/.config/agent-fleet/fleets/f"))
         self.assertEqual(paths.state_dir({}, home, "f"), Path("/h/.local/state/fleet-monitor/f"))
         env = {"XDG_CONFIG_HOME": "/c", "XDG_STATE_HOME": "/s"}
-        self.assertEqual(paths.config_dir(env, home, "f"), Path("/c/fleet-monitor/f"))
+        self.assertEqual(paths.config_dir(env, home, "f"), Path("/c/agent-fleet/fleets/f"))
         self.assertEqual(paths.state_dir(env, home, "f"), Path("/s/fleet-monitor/f"))
 
-    def test_names(self) -> None:
-        for good in ("lead", "a", "coder-1", "x_y"):
+    def test_safe_names_follow_the_fleet_name_rule(self) -> None:
+        for good in ("captain", "a", "coder-1", "x_y"):
             self.assertTrue(names.is_safe_name(good))
-        for bad in ("", "Lead", "1a", "a b", "a;rm", "a" * 33):
+        for bad in ("", "Captain", "1a", "a b", "a;rm", "a" * 33):
             self.assertFalse(names.is_safe_name(bad))
         self.assertEqual(names.require_name("fleet", "ok"), "ok")
         with self.assertRaises(errors.FleetError):

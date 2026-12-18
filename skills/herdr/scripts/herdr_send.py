@@ -7,7 +7,7 @@ import os
 import sys
 from argparse import Namespace
 
-from herdr_lib import cli_tolerance
+from herdr_lib import cli_tolerance, pending
 from herdr_lib.cli_parser import setup_arg_parser
 from herdr_lib.commands import (
     error_report,
@@ -22,9 +22,9 @@ from herdr_lib.errors import SendError
 from herdr_lib.report import render
 from herdr_lib.runner import HerdrRunner
 
-# Roles only an external caller may claim, so a pane agent cannot pose as the fleet-monitor daemon.
-EXTERNAL_ROLES = {"fleet-monitor"}
-# Role prefix no sender may claim, so no agent message can pose as the operator.
+# Names only an external caller may claim, so a pane agent cannot pose as the fleet-monitor daemon.
+EXTERNAL_NAMES = {"fleet-monitor"}
+# Name prefix no sender may claim, so no agent message can pose as the operator.
 OPERATOR_PREFIX = "operator"
 
 HANDLERS = {
@@ -52,41 +52,48 @@ def summary_line(report: dict) -> str:
     return " ".join(parts)
 
 
-def reserved_role_error(role: str | None, external: bool) -> str | None:
-    """Refuse a reserved --from-role, compared case-insensitively: operator* always, fleet-monitor from a pane."""
-    folded = (role or "").casefold()
+def reserved_name_error(name: str | None, external: bool) -> str | None:
+    """Refuse a reserved --from, compared case-insensitively: operator* always, fleet-monitor from a pane."""
+    folded = (name or "").split("@", 1)[0].casefold()
     if folded.startswith(OPERATOR_PREFIX):
-        return f"--from-role {role} is reserved: no sender may claim the operator role"
-    if folded in EXTERNAL_ROLES and not external:
-        return f"--from-role {role} is reserved for --external-caller"
+        return f"--from {name} is reserved: no sender may claim the operator name"
+    if folded in EXTERNAL_NAMES and not external:
+        return f"--from {name} is reserved for --external-caller"
     return None
 
 
 def validate_args(args: Namespace) -> str | None:
     """Return a usage error the parser cannot express, or None."""
     external = getattr(args, "external_caller", False)
-    if external and not args.from_role:
-        return "--external-caller needs --from-role"
+    if external and not args.from_name:
+        return "--external-caller needs --from"
     if external and (os.environ.get("HERDR_ENV") == "1" or os.environ.get("HERDR_PANE_ID")):
         return "--external-caller is refused inside a herdr pane (HERDR_ENV=1 or HERDR_PANE_ID set)"
-    role_error = reserved_role_error(args.from_role, external) if args.command == "prompt" else None
-    if role_error:
-        return role_error
+    name_error = reserved_name_error(args.from_name, external) if args.command == "prompt" else None
+    if name_error:
+        return name_error
     target_flag = getattr(args, "target_flag", None)
     if args.command == "pending" and args.target and target_flag and args.target != target_flag:
         return "give the target once, as TARGET or --target"
     return None
 
 
-def main() -> int:
-    """Parse the command line, run the command, print its report, and return its exit code."""
+# The message switches the shared helper reads standard input for (docs/specs/cli-tolerance.md, Command Input).
+MESSAGE = cli_tolerance.MessageSwitches(text="--text", stdin="-", others=("--file",))
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Parse argv, by default the command line, run the command, print its report, and return its exit code."""
     parser = setup_arg_parser()
-    args = cli_tolerance.parse(parser, sys.argv[1:])
+    args = cli_tolerance.parse(parser, sys.argv[1:] if argv is None else argv)
     usage_error = validate_args(args)
     if usage_error:
         parser.error(usage_error)
+    cli_tolerance.arguments_checked()
     command = f"pending {args.pending_command}" if args.command == "pending" else args.command
 
+    if not getattr(args, "dry_run", False):
+        pending.drop_role_records(pending.state_root(), sys.stderr)
     try:
         report, code = HANDLERS[command](args, HerdrRunner())
     except SendError as e:
@@ -99,4 +106,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(cli_tolerance.run_with_input(main, sys.argv[1:], message=MESSAGE))

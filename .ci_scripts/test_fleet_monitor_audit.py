@@ -16,11 +16,11 @@ class ExceptionAuditTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_work_root(Path(tmp))
             config = lib('workroot').config_for(NO_XDG_ENV, root)
-            notes = root / 'agent_files/coder/notes.md'
-            notes.write_text('herdr agent prompt lead hi # herdr_send.py fleet-send-exception: attempt-1\n')
+            notes = root / 'agents/coder/notes.md'
+            notes.write_text('herdr agent prompt captain hi # herdr_send.py fleet-send-exception: attempt-1\n')
             log = root / 'event_log.yaml'
             self.assertEqual(len(audit.raw_herdr_hits(config, log)['unexplained']), 1)
-            record = ('fleet-send-exception: "attempt-1"; target: "lead"; '
+            record = ('fleet-send-exception: "attempt-1"; target: "captain"; '
                       'wrapper_error: "missing; wrapper"; result: "unknown"')
             eventlog.append(log, record, 1, eventlog.Limits(1))
             self.assertEqual(len(audit.raw_herdr_hits(config, log)['unexplained']), 1)
@@ -37,16 +37,17 @@ class ExceptionAuditTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_work_root(Path(tmp))
             config = lib('workroot').config_for(NO_XDG_ENV, root)
-            (root / 'agent_files/coder/notes.md').write_text(
+            (root / 'agents/coder/notes.md').write_text(
                 'herdr pane send-text w1:p1 hi # fleet-send-exception: a\n')
             log = root / 'events.yaml'
             records = [
-                'fleet-send-exception: a; target: lead; wrapper_error: missing; result: delivered',
-                r'fleet-send-exception: "\q"; target: "lead"; wrapper_error: "missing"; result: "delivered"',
-                'fleet-send-exception: "a"; target: "lead"; wrapper_error: ""; result: "delivered"',
-                'fleet-send-exception: "a"; target: "lead"; wrapper_error: "missing"; result: "unknown"',
-                'fleet-send-exception: "a"; target: "lead"; result: "delivered"',
-                'fleet-send-exception: "a"; target: "lead"; wrapper_error: "missing"; result: "delivered"; argv: "x"',
+                'fleet-send-exception: a; target: captain; wrapper_error: missing; result: delivered',
+                r'fleet-send-exception: "\q"; target: "captain"; wrapper_error: "missing"; result: "delivered"',
+                'fleet-send-exception: "a"; target: "captain"; wrapper_error: ""; result: "delivered"',
+                'fleet-send-exception: "a"; target: "captain"; wrapper_error: "missing"; result: "unknown"',
+                'fleet-send-exception: "a"; target: "captain"; result: "delivered"',
+                'fleet-send-exception: "a"; target: "captain"; wrapper_error: "missing"; '
+                'result: "delivered"; argv: "x"',
             ]
             for record in records:
                 with self.subTest(record=record):
@@ -62,10 +63,10 @@ class ExceptionAuditTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_work_root(Path(tmp))
             config = lib('workroot').config_for(NO_XDG_ENV, root)
-            (root / 'agent_files/coder/notes.md').write_text(
-                'herdr agent prompt lead hi # fleet-send-exception: a\n')
+            (root / 'agents/coder/notes.md').write_text(
+                'herdr agent prompt captain hi # fleet-send-exception: a\n')
             log = root / 'events.yaml'
-            record = 'fleet-send-exception: "a"; target: "lead"; wrapper_error: "missing"; result: "not-delivered"'
+            record = 'fleet-send-exception: "a"; target: "captain"; wrapper_error: "missing"; result: "not-delivered"'
             with mock.patch.object(eventlog, 'atomic_write', side_effect=OSError('disk full')):
                 with self.assertRaises(OSError):
                     eventlog.append(log, record, 1, eventlog.Limits())

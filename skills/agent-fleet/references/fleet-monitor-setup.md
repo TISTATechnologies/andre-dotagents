@@ -2,38 +2,49 @@
 
 ## Overview
 
-This document covers installing, configuring, and operating the fleet-monitor daemon as a systemd or launchd user service.
+This document gives the steps to install, start, check, read, and stop the fleet-monitor daemon and its watchdog and quartermaster jobs as systemd or launchd user services.
 For the fleet monitor rename, follow [Replacing an Old Leader-Wake Install](migrate-leader-wake.md).
 
-## Installation Steps
+The rules behind these steps live in the daemon rules reference:
 
-### Create Policy File
+- [Fleet Monitor Daemon](fleet-daemon-rules.md#fleet-monitor-daemon): policy validation, wake reasons and preconditions, failure classes, `herdr_send.py` exit codes, `wake_log.yaml` keys, stuck-input cards, and the state kept across restarts.
+- [Heartbeat](fleet-daemon-rules.md#heartbeat) and [Outside Watchdog](fleet-daemon-rules.md#outside-watchdog): the heartbeat, its stale threshold, and the outside watchdog's alerts and exit codes.
+- [Desktop Notifications](fleet-daemon-rules.md#desktop-notifications): the `notify` policy keys, the event-log result lines, and notifier failures.
+- [Quartermaster Interfaces](quartermaster-interfaces.md): the event log, the hang watch list, and the timed tools and their results.
+
+## Paths
 
 The fleet name comes from `--fleet <fleet>` or the `FLEET_MONITOR_FLEET` environment variable.
-The policy lives at `$XDG_CONFIG_HOME/fleet-monitor/<fleet>/policy.yaml` (default `~/.config`), and the hang watch list `hang_watch.yaml` sits beside it.
-The daemon's `state.yaml`, `wake_log.yaml`, `event_log.yaml`, and the default result files live under `$XDG_STATE_HOME/fleet-monitor/<fleet>/` (default `~/.local/state`).
 
-Use `fleet_monitor_policy.py` to seed the initial policy.
-A new lead must start with its work area, an absolute path, which derives the name, the first of `lead`, `lead2`, `lead3`, and so on that no lead uses, the inbox (the work area's configured `layout.inbox`, by default `<work_area>/agent_files/_inbox/<name>`), and the `workspace_id` and `worker_workspace_id`, both the first of `w1`, `w2`, and so on that no lead uses.
-No two leads may share a `worker_workspace_id`.
-Renaming the lead with `set leads.0.name <name>` moves an inbox still at the derived default to the newly resolved inbox of that name; an inbox set by hand is kept.
-Then set the remaining keys; set a derived `leads.0.*` key afterward only to override it:
+- Policy: `$XDG_CONFIG_HOME/agent-fleet/fleets/<fleet>/policy.yaml` (default `~/.config`), with the hang watch list `hang_watch.yaml` beside it.
+- State: `state.yaml`, `wake_log.yaml`, `event_log.yaml`, and the default result files under `$XDG_STATE_HOME/fleet-monitor/<fleet>/` (default `~/.local/state`).
+- Policy schema: `skills/agent-fleet/references/policy-schema.yaml`.
+
+## Install
+
+Write the policy first, then copy the jobs for your platform: the systemd user units on Linux, or the [macOS user agents](#macos-user-agents).
+No tool installs, starts, or enables a job.
+
+### Create the Policy
+
+Start each captain with its work area, an absolute path.
+That fills in the captain's name, the first of `captain`, `captain2`, and so on that no captain uses; its inbox, the work area's `layout.inbox`, by default `<work_area>/agents/<name>/_inbox`; and its `workspace_id` and `worker_workspace_id`, each the first of `w1`, `w2`, and so on that no captain uses.
+No two captains may share a `worker_workspace_id`.
+Renaming the captain with `set captains.0.name <name>` moves an inbox still at the derived default to the inbox of the new name; an inbox set by hand is kept.
+Set a derived `captains.0.*` key afterward only to override it, then set the remaining keys:
 
 ```bash
 export FLEET_MONITOR_FLEET=<fleet>
-python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set leads.0.work_area /path/to/your/project
-python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set work.todos agent_files/_todos/todos.yaml
-python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set gates.min_other_agents_working 3
-python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set gates.running_review_max_agents 3
+python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set captains.0.work_area /path/to/your/project
+python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set work.todos agents/_data/todos.yaml
+python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set gates.min_other_agents_working 1
 python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set evergreen.min_units 3
 python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set stall.seconds 1800
 python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set stall.hash_lines 20
 python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set stall.evidence_lines 6
 python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set prompting.cooldown_seconds 300
 python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set prompting.max_prompts_per_hour 6
-python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set prompting.backlog_review_seconds 21600
 python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set prompting.duty_seconds 3600
-python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set prompting.review_seconds 3600
 python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set prompting.stuck_input_ticks 2
 python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set prompting.wake_file_ttl_seconds 3600
 python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set prompting.wake_file_retention_days 7
@@ -44,41 +55,25 @@ python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set backups
 python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set tick_seconds 600
 ```
 
-Set `coordinator` and `coordinator_inbox` together in one `set` call.
-Setting either key alone is refused and the file is not written, and the inbox is not filled in from the layout.
+The `captains` list holds one entry per captain, addressed by index (`captains.0`, `captains.1`), and the `todos` path is relative to each captain's `work_area`.
+Set `quartermaster` and `coordinator_inbox` together in one call, as [Optional Hierarchy and Role Resolution](fleet-rules.md#optional-hierarchy-and-role-resolution) requires:
 
 ```bash
-python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set leads.0.coordinator NAME leads.0.coordinator_inbox PATH
+python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set captains.0.quartermaster NAME captains.0.quartermaster_inbox PATH
 ```
 
-The `leads` list holds one entry per lead the instance serves, and a list item is addressed by index (`leads.0`, `leads.1`).
-The `todos` path is relative to each lead's `work_area`.
+The `prompt.*` keys are optional overrides of the wake body's pointer lines, and the fixed instructions live in the captain's `AGENTS.md` (see [`example-agents-md.md`](./example-agents-md.md)).
+Set multi-line text from a file, one key at a time, and print the text a wake body carries:
 
-The `prompt` keys are optional overrides for the wake body and default to empty strings.
-An empty key writes no text: the wake body carries a one-line pointer such as `Running review: see AGENTS.md "Handling a WAKE".`, and the fixed instructions live in the lead's `AGENTS.md` (see [`example-agents-md.md`](./example-agents-md.md)).
-A set key is written in place of its pointer line, and `header` adds a first line above `WAKE: <reasons>`.
-The `backlog-review` and `running-review` pointer lines, and the `no-idle-violation` section that `prompt.no_idle_violation` overrides, carry the short form of the skill's "No idleness" rule.
-Multi-line override text is set from a file, one key at a time, with `python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set <key> --file <path>`, for example `python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set prompt.running_review --file running_review.txt`.
-The values end up in the policy file in this shape and are included in the wake body before choosing delivery under Safe-Send Integration:
+Only low work with an idle captain, independent hourly duties, and hang reasons trigger captain wakes; see [Wake Triggers](fleet-rules.md#wake-triggers).
+Old review cadence and running-review threshold settings load but policy `check` and the daemon log report them as ignored.
 
-```yaml
-prompt:
-  header: ''
-  verify_line: ''
-  hourly_duties: ''
-  running_review: |
-    Skim each running agent's goal and recent output, and redirect an off-track goal.
-  board_blocked: ''
-  no_idle_violation: ''
-work:
-  statuses:
-    - pending
-    - in_progress
-  assignee_kinds:
-    - agent
+```bash
+python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set prompt.running_review --file running_review.txt
+python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py prompt
 ```
 
-The daemon validates the policy at start and on every reload, so an invalid policy never takes effect.
+An existing policy keeps the text of every `prompt.*` key it already sets, so it does not pick up a newer default, such as the short "No idleness" rule, until you clear the key with `set prompt.<key> ''`.
 
 Validate the policy:
 
@@ -86,116 +81,70 @@ Validate the policy:
 python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py check
 ```
 
-### Install the Systemd User Unit
+### Install the Systemd User Units
 
-The skill ships unit templates in `skills/agent-fleet/references/systemd/`, and the instance name is the fleet name.
-The operator copies them to `$XDG_CONFIG_HOME/systemd/user/` (default `~/.config/systemd/user/`); no tool installs or enables them.
-The units must see the same `XDG_STATE_HOME` as the tools run from a shell, since the board's last good copy lives under it; when the shell sets it, run `systemctl --user import-environment XDG_STATE_HOME` or set it in the unit.
-On systemd and on launchd, the job must use the same `XDG_CONFIG_HOME` as the running herdr server; the launchd render loop already takes that value from the shell, and when the job's config home differs, set `HERDR_SOCKET_PATH` in the job to the server's socket.
-The daemon's template is `fleet-monitor@.service`:
+The templates are in `skills/agent-fleet/references/systemd/`, and each instance name is the fleet name.
+Copy them to `$XDG_CONFIG_HOME/systemd/user/` (default `~/.config/systemd/user/`).
+The units must see the same `XDG_STATE_HOME` as your shell; when the shell sets it, run `systemctl --user import-environment XDG_STATE_HOME` or set it in the unit.
+The units must also use the same `XDG_CONFIG_HOME` as the running herdr server; when they differ, set `HERDR_SOCKET_PATH` in the unit to the server's socket.
+Never set `HERDR_ENV` in a unit; the daemon sends as an external caller, as [Safe-Send Integration](fleet-rules.md#safe-send-integration) describes.
+
+Copy the daemon and the outside watchdog:
 
 ```bash
 mkdir -p ~/.config/systemd/user
 cp ~/.agents/skills/agent-fleet/references/systemd/fleet-monitor@.service ~/.config/systemd/user/
-```
-
-Its core is the `ExecStart` line and the restart rules:
-
-```ini
-ExecStart=/usr/bin/env python3 %h/.agents/skills/agent-fleet/scripts/fleet_monitor.py --fleet %i
-Restart=on-failure
-RestartPreventExitStatus=78
-```
-
-Exit status 78 is a configuration-fatal stop and is not restarted.
-Only one daemon runs per fleet: it holds an exclusive lock on `$XDG_STATE_HOME/fleet-monitor/<fleet>/daemon.lock` for its lifetime, and a second instance logs the conflict and exits 78.
-On SIGTERM or SIGINT, as `systemctl --user stop` sends, the daemon logs `stopping` in `wake_log.yaml`, saves its state, and exits 0.
-
-The daemon finds `herdr_send.py` and `decision_log.py` under a root holding `skills/<skill>/scripts/`, chosen in this order:
-
-1. `--agents-root <path>`.
-2. The `AGENTS_HOME` environment variable.
-3. The checkout the running `fleet_monitor.py` belongs to, when its `skills/` holds both the herdr and decision-log skills, so a worktree uses its own copies.
-4. `~/.agents`.
-
-A missing tool under the chosen root is a configuration-fatal stop.
-The daemon runs outside any pane, so it sends through `herdr_send.py` with `--external-caller`, `--from-role fleet-monitor`, where `--external-caller` skips only the `HERDR_ENV` check; do not set `HERDR_ENV` in the unit.
-See the `--external-caller` rules under [Safe-Send Integration](../../../docs/specs/agent-fleet.md#safe-send-integration) and the exit-14 entry in the daemon exit code list.
-
-Reload systemd user configuration:
-
-```bash
-systemctl --user daemon-reload
-```
-
-### Install the Outside Watchdog
-
-The watchdog checks the daemon from outside it, every 5 minutes, and is installed beside the daemon's unit.
-Like that unit, it is copied by the operator and is not started or enabled by any tool.
-On Linux, copy the systemd user template service and timer, then enable the timer when you choose:
-
-```bash
 cp ~/.agents/skills/agent-fleet/references/systemd/fleet-monitor-watchdog@.service ~/.config/systemd/user/
 cp ~/.agents/skills/agent-fleet/references/systemd/fleet-monitor-watchdog@.timer ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now fleet-monitor-watchdog@<fleet>.timer
 ```
 
-On macOS, use [macOS User Agents](#macos-user-agents) for all four jobs.
+For a quartermaster wake instance, a policy with a `quartermaster` object and a `schedule` of duties, also copy the hygiene and seat-watch services and timers:
 
-Each run reads `state.yaml`, `wake_log.yaml`, and the daemon unit's state.
-It raises one alert per episode when the heartbeat is older than its stale threshold, absent, or unreadable, or when the daemon is enabled but not running (`daemon-stale:<fleet>`), and when the daemon is running, enabled, or showing a fresh heartbeat and its herdr calls have failed for one outcome window (`herdr-unreachable:<fleet>`).
-The stale threshold is the daemon's planned sleep, `tick_seconds` or its herdr backoff, which it records as `next_tick_due`, plus one tick interval, capped at one hour plus one tick.
-The alert is a file `<key with _>_<stamp>.md` starting with `Key: <key>` in the policy's `operator_inbox`, else `coordinator.operator_inbox`, else a keyed card in the first lead's decision log.
-On recovery it appends `RECOVERED <stamp>`, renames the file to end in `.closed`, and sends a recovered notification.
-Herdr's own unit state never raises an alert; `fleet_monitor.py status` shows it as `herdr_unit`.
-The watchdog never starts, stops, restarts, or signals the daemon or herdr, and exits 0 when healthy, 3 when any alert is open, and 1 on a bad fleet name or policy.
+```bash
+cp ~/.agents/skills/agent-fleet/references/systemd/quartermaster-* ~/.config/systemd/user/
+```
 
-### Start the Service
+Then reload the user manager:
 
-Start the service by hand (it is not enabled at login by default, per Q1) and check it:
+```bash
+systemctl --user daemon-reload
+```
+
+The daemon finds `herdr_send.py` and `decision_log.py` under the first of `--agents-root <path>`, `$AGENTS_HOME`, the checkout `fleet_monitor.py` belongs to when its `skills/` holds both the herdr and decision-log skills, and `~/.agents`.
+A tool missing from that root stops the daemon with exit status 78.
+
+## Start and Enable
+
+Start the daemon by hand, and start the watchdog timer:
 
 ```bash
 systemctl --user start fleet-monitor@<fleet>.service
-systemctl --user status fleet-monitor@<fleet>.service
+systemctl --user enable --now fleet-monitor-watchdog@<fleet>.timer
 ```
 
-Enabling the service at login is a separate operator choice, made with `systemctl --user enable fleet-monitor@<fleet>.service`.
-
-## Coordinator Timers and Wake Instance
-
-A coordinator wake instance is a daemon instance whose policy also has a `coordinator` object (name, inbox, operator inbox, urgent push command, optional budget percentages that default to 5, 15, and 2, and hygiene caps) and a `schedule` of duties.
-Each timed duty runs from a systemd user timer or the [macOS user agent](#macos-user-agents), and the coordinator only reads the result files they write under `$XDG_STATE_HOME`; the daemon wakes the coordinator on the schedule.
-
-The skill ships these templates in `skills/agent-fleet/references/systemd/`, to be copied by the operator like the daemon's unit:
-
-- `coordinator-hygiene@.service` and `coordinator-hygiene@.timer`: an hourly oneshot that runs `repo_hygiene.py --fleet %i --result fleet-monitor/%i/hygiene.yaml`, which writes `fleet-monitor/<fleet>/hygiene.yaml` relative to `$XDG_STATE_HOME`.
-- `coordinator-seat-watch@.service` and `coordinator-seat-watch@.timer`: a timer every 30 minutes (`OnCalendar=*:0/30`) that runs `seat_watch.py --fleet %i --lease-minutes 30`, so each run holds a 30-minute lease and the next one re-arms it.
-  A run that starts while another watcher still holds the fleet's `seat-watch.lock` prints why and exits 3 without watching, so the unit shows as failed for that run.
+For a quartermaster wake instance, start its timers too:
 
 ```bash
-cp ~/.agents/skills/agent-fleet/references/systemd/coordinator-* ~/.config/systemd/user/
-systemctl --user daemon-reload
+systemctl --user start quartermaster-hygiene@<fleet>.timer
+systemctl --user start quartermaster-seat-watch@<fleet>.timer
 ```
 
-`repo_hygiene.py` defaults to caps of 20 branches and 20 worktrees, `coordinator.hygiene` in policy overrides them, and `--branch-cap` and `--worktree-cap` override both.
-It counts each repository under `repos/` once: a linked worktree checked out there (its `.git` is a file) is counted in its repository's worktrees, not as a repository of its own.
-It exits 0 when every repository is within its caps, 1 when a repository could not be counted or on any other error, and 3 when a repository is over a cap; the hygiene unit lists 3 in `SuccessExitStatus`, so an over-cap finding reaches the result file without failing the run.
-This skill does not build the budget pace check or the early-reset check; the coordinator interfaces reference only mentions them.
+Starting a job at login is a separate choice, made with `systemctl --user enable` on the service or timer, for example `systemctl --user enable fleet-monitor@<fleet>.service`.
 
-Start a timer by hand with `systemctl --user start coordinator-hygiene@<fleet>.timer`; enabling it at login is a separate operator choice, as for the daemon.
-A result file older than its duty's `max_age_minutes` is a missed run, logged in `wake_log.yaml` and named in the next wake body.
+## macOS User Agents
 
-## `macOS` User Agents
-
+The templates in `references/launchd/` cover `fleet-monitor`, `fleet-monitor-watchdog`, `quartermaster-hygiene`, and `quartermaster-seat-watch`, with labels `<job>.<fleet>`.
+[Outside Watchdog](fleet-daemon-rules.md#outside-watchdog) gives their schedules, their restart rules, and the daemon's `--launchd` flag.
 A Mac test confirmed job PATH resolution, launchctl exit 113 and the `state =` parse, the BSD sed and plutil render loop, and the start, stop, kill, exit 78, and watchdog lifecycle.
-Other launchd behavior stays unverified, the tests here still use plistlib and fake scheduler answers on Linux, and a `state = xpcproxy` line still parses as unknown.
-Templates in `references/launchd/` cover `fleet-monitor`, `fleet-monitor-watchdog`, `coordinator-hygiene`, and `coordinator-seat-watch`, with labels `<job>.<fleet>`.
-The daemon's `--launchd` flag logs configuration-fatal causes but returns 0 instead of 78, preventing `KeepAlive.SuccessfulExit=false` from looping; other failures remain restartable with a 30-second throttle, without a shell wrapper or changed signal handling.
-All jobs run at load; watchdog checks repeat every five minutes, hygiene runs hourly, and seat watch runs every half hour with its existing 30-minute lease.
-Calendar firings missed during sleep coalesce on wake; interval firings can be missed while asleep or already running, so inspect result freshness after a gap.
+THETA also captured a successful print with `state = SIGTERMed` during an unload.
+A valid outer state means the service is loaded: only `running` means running, and any other value, including `SIGTERMed` or `xpcproxy`, means not running; failed or malformed queries remain unknown.
+Other launchd behavior is unverified.
+Interval firings can be missed while the Mac sleeps or the job is already running, so check result freshness after a gap.
 
-Keep manually started plists outside `~/Library/LaunchAgents`, for example beside the fleet's policy:
+Render the plists outside `~/Library/LaunchAgents`, for example beside the fleet's policy.
+The loop takes the XDG directories from your shell, so the jobs use the same `XDG_CONFIG_HOME` as a herdr server started from it; when they differ, set `HERDR_SOCKET_PATH` in the job to the server's socket.
+A fleet folder still at the old `~/.config/fleet-monitor/<fleet>/` moves to `~/.config/agent-fleet/fleets/<fleet>/` when an operational or mutation command explicitly adopts it.
+On macOS, the move rebinds loaded jobs to their new plist paths and permits one normal RunAtLoad run for an originally idle job before it returns to idle; [Installed Units](fleet-daemon-rules.md#installed-units) describes state checks, preflight refusals, and recovery.
 
 ```bash
 set -eu
@@ -204,7 +153,7 @@ config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
 state_home="${XDG_STATE_HOME:-$HOME/.local/state}"
 data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
 cache_home="${XDG_CACHE_HOME:-$HOME/.cache}"
-jobs="$config_home/fleet-monitor/$fleet/launchd"
+jobs="$config_home/agent-fleet/fleets/$fleet/launchd"
 fleet_state="$state_home/fleet-monitor/$fleet"
 mkdir -p "$jobs" "$fleet_state"
 plist_value() {
@@ -216,7 +165,7 @@ config_value=$(plist_value "$config_home")
 state_value=$(plist_value "$state_home")
 data_value=$(plist_value "$data_home")
 cache_value=$(plist_value "$cache_home")
-for job in fleet-monitor fleet-monitor-watchdog coordinator-hygiene coordinator-seat-watch; do
+for job in fleet-monitor fleet-monitor-watchdog quartermaster-hygiene quartermaster-seat-watch; do
   sed -e "s|@HOME@|$home_value|g" -e "s|@FLEET@|$fleet_value|g" \
       -e "s|@CONFIG_HOME@|$config_value|g" -e "s|@STATE_HOME@|$state_value|g" \
       -e "s|@DATA_HOME@|$data_value|g" -e "s|@CACHE_HOME@|$cache_value|g" \
@@ -227,30 +176,27 @@ done
 
 For a checkout outside `~/.agents`, adjust the template script paths before running the loop.
 Never set `HERDR_ENV`; the daemon sends as an external caller.
-Bootstrap only the jobs wanted after every plist passes lint:
+Bootstrap only the jobs you want, after every plist passes lint, then check the daemon and read its log:
 
 ```bash
 launchctl bootstrap "gui/$(id -u)" "$jobs/fleet-monitor.$fleet.plist"
 launchctl bootstrap "gui/$(id -u)" "$jobs/fleet-monitor-watchdog.$fleet.plist"
-# Coordinator fleets only:
-launchctl bootstrap "gui/$(id -u)" "$jobs/coordinator-hygiene.$fleet.plist"
-launchctl bootstrap "gui/$(id -u)" "$jobs/coordinator-seat-watch.$fleet.plist"
+# Quartermaster fleets only:
+launchctl bootstrap "gui/$(id -u)" "$jobs/quartermaster-hygiene.$fleet.plist"
+launchctl bootstrap "gui/$(id -u)" "$jobs/quartermaster-seat-watch.$fleet.plist"
 launchctl print "gui/$(id -u)/fleet-monitor.$fleet"
 python3 "$HOME/.agents/skills/agent-fleet/scripts/fleet_monitor.py" status --fleet "$fleet"
 tail -n 100 "$fleet_state/fleet-monitor.stderr.log"
 ```
 
-For login start, instead keep only the selected edited plists in `~/Library/LaunchAgents/<job>.<fleet>.plist`; bootstrap those paths to start now, or leave them for the next login.
-To change between locations, boot the existing label out first; never load two daemon instances for one fleet.
-`launchctl bootout` returns before the job is gone.
-Wait until `launchctl print` no longer finds the job, then bootstrap.
-Stop a job that must stay unloaded with the same bootout, then remove its login plist.
-After fixing a configuration-fatal cause from stderr, start a daemon that is still loaded with `launchctl kickstart "gui/$(id -u)/fleet-monitor.$fleet"`.
-The wait below uses `/bin/sh` and BSD tools, gives up after 10 tries, and names the label that stayed loaded:
+To start a job at login, keep only the plists you chose in `~/Library/LaunchAgents/<job>.<fleet>.plist`; bootstrap those paths to start now, or leave them for the next login.
+To move a job between locations, boot its label out first, and never load two daemon instances for one fleet.
+`launchctl bootout` returns before the job is gone, so wait until `launchctl print` no longer finds it before you bootstrap again.
+This wait uses `/bin/sh` and BSD tools, gives up after 10 tries, and names the label that stayed loaded:
 
 ```sh
 fleet=example
-jobs="${XDG_CONFIG_HOME:-$HOME/.config}/fleet-monitor/$fleet/launchd"
+jobs="${XDG_CONFIG_HOME:-$HOME/.config}/agent-fleet/fleets/$fleet/launchd"
 job=fleet-monitor
 label="gui/$(id -u)/$job.$fleet"
 launchctl bootout "$label"
@@ -266,153 +212,216 @@ done
 launchctl bootstrap "gui/$(id -u)" "$jobs/$job.$fleet.plist"
 ```
 
-The watchdog and status query only `launchctl print`: a loaded stopped daemon can alert even with a fresh heartbeat; an absent job stays heartbeat-only, and denied or unrecognized output is unknown, never proof that the daemon is down.
+To stop a job and keep it unloaded, run the same bootout, then remove its login plist.
+After fixing a configuration-fatal cause shown in stderr, start a daemon that is still loaded with `launchctl kickstart "gui/$(id -u)/fleet-monitor.$fleet"`.
 
-The [launchctl(1) manual](https://keith.github.io/xcode-man-pages/launchctl.1.html) defines GUI targets and path-based bootstrap and bootout; it warns that print output is not a stable API, hence the conservative unknown result.
-The [launchd.plist(5) manual](https://keith.github.io/xcode-man-pages/launchd.plist.5.html) defines restart conditions, throttling, scheduling, environment, and log paths; [Apple's launchd guide](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html) confirms that the user's LaunchAgents directory is loaded at login.
+When a folder move hands a job to its helper and the helper fails, the move is put back and the next fleet tool writes `Note: could not finish moving ...`.
+The manual fallback below supports only loaded jobs that are running and enabled; it refuses loaded idle or disabled jobs before any unload or folder move.
+For a loaded idle job, use an operational fleet command so the maintained mover can perform the permitted RunAtLoad run and verify its return to idle at the new plist path.
+An unreadable state also stops this fallback; only an explicit missing-service reply means unloaded.
+The commands run in a subshell, so a stop ends the subshell and never the terminal.
+Each attempted unload is recorded before calling bootout, since a failed or interrupted call may still unload its job.
+On failure, restoration leaves an already running job alone, waits within the same bound for a terminating job to disappear, then bootstraps it from the old folder before the move or the new one after it.
+An unreadable state, exhausted wait, or failed bootstrap reports that restoration failed:
 
-## Operation
+```sh
+(
+set -eu
+fleet=example
+config="${XDG_CONFIG_HOME:-$HOME/.config}"
+old="$config/fleet-monitor/$fleet"
+new="$config/agent-fleet/fleets/$fleet"
+domain="gui/$(id -u)"
+disabled=$(launchctl print-disabled "$domain")
+running=""
+for plist in "$old"/launchd/*.plist; do
+  label=$(basename "$plist" .plist)
+  [ -f "$plist" ] || continue
+  if state=$(launchctl print "$domain/$label" 2>&1); then
+    case "$disabled" in *"\"$label\" => disabled"*|*"\"$label\" => true"*)
+      echo "$label is loaded and disabled; use the fleet tool" >&2
+      exit 1 ;;
+    esac
+    if printf '%s\n' "$state" | grep -q "$(printf '^\tstate = running$')"; then
+      running="$running $label"
+    else
+      echo "$label is loaded but not running; use the fleet tool" >&2
+      exit 1
+    fi
+  else
+    code=$?
+    if [ "$code" -ne 113 ] || ! printf '%s\n' "$state" | grep -q 'Could not find service'; then
+      echo "cannot read $label; use the fleet tool" >&2
+      exit 1
+    fi
+  fi
+done
+attempted=""
+from="$old"
+restore() {
+  failed=0
+  for done in $attempted; do
+    tries=0
+    while :; do
+      if state=$(launchctl print "$domain/$done" 2>&1); then
+        if printf '%s\n' "$state" | grep -q "$(printf '^\tstate = running$')"; then break; fi
+      else
+        code=$?
+        if [ "$code" -eq 113 ] && printf '%s\n' "$state" | grep -q 'Could not find service'; then
+          if ! launchctl bootstrap "$domain" "$from/launchd/$done.plist"; then
+            echo "could not restore $done from $from" >&2
+            failed=1
+          fi
+        else
+          echo "cannot read $done during restoration" >&2
+          failed=1
+        fi
+        break
+      fi
+      tries=$((tries + 1))
+      if [ "$tries" -ge 30 ]; then
+        echo "could not restore $done: it stayed loaded without running" >&2
+        failed=1
+        break
+      fi
+      sleep 1
+    done
+  done
+  return "$failed"
+}
+trap restore EXIT
+for label in $running; do
+  attempted="$attempted $label"
+  launchctl bootout "$domain/$label"
+  tries=0
+  while launchctl print "$domain/$label" >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 30 ]; then
+      echo "launchctl bootout left $label loaded; loading the stopped jobs again from $from" >&2
+      exit 1
+    fi
+    sleep 1
+  done
+done
+mkdir -p "$config/agent-fleet/fleets"
+mv -n "$old" "$new"
+[ ! -e "$old" ] || exit 1
+[ -d "$new" ] || exit 1
+from="$new"
+for label in $running; do
+  launchctl bootstrap "$domain" "$new/launchd/$label.plist"
+done
+trap - EXIT
+)
+```
 
-The daemon is controlled through its platform scheduler and monitored through logs and state files.
+For a move that already reached the new folder, use the maintained mover's recovery record rather than rerunning this old-folder fallback.
 
-### Checking Daemon Status
+The [launchctl(1) manual](https://keith.github.io/xcode-man-pages/launchctl.1.html) defines GUI targets and path-based bootstrap and bootout, and warns that print output is not a stable API.
+The [launchd.plist(5) manual](https://keith.github.io/xcode-man-pages/launchd.plist.5.html) defines restart conditions, throttling, scheduling, environment, and log paths, and [Apple's launchd guide](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html) confirms that the user's LaunchAgents directory is loaded at login.
 
-View the status, recent logs, and live logs:
+## Check Status
+
+Check the service and the daemon's heartbeat:
 
 ```bash
 systemctl --user status fleet-monitor@<fleet>.service
-journalctl --user -u fleet-monitor@<fleet>.service -n 50
-journalctl --user -f -u fleet-monitor@<fleet>.service
-```
-
-Check the daemon's heartbeat, which it records in `state.yaml` at the end of every completed tick, a tick that ends in a skip included:
-
-```bash
 python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor.py status --fleet <fleet>
 ```
 
-It prints YAML with `heartbeat`, `age_seconds`, `tick_seconds`, and `stale`, and exits 0 when the heartbeat is no older than its stale threshold, 3 when it is older, absent, or unreadable, and 1 on a malformed fleet name or a bad policy.
-A daemon that resumes after a longer gap puts `heartbeat-stale: <age_seconds>` in that tick's `wake_log.yaml` entries and under `Warnings:` in its wake bodys.
+`status` prints YAML with the heartbeat, its age, whether it is stale, the herdr unit's state, and, under `notify`, the resolved notification mode and any notifier problem, and, under `notes`, the agent notes sent and held in the last 24 hours.
+It exits 0 when the heartbeat is fresh, 3 when it is stale, absent, or unreadable, and 1 on a bad fleet name or policy; [Heartbeat](fleet-daemon-rules.md#heartbeat) defines stale.
 
-### Desktop Notifications
-
-The daemon sends one desktop notification for each operator card or alert it raises, and one when a missing-lead episode ends.
-It uses `notify-send` on a freedesktop desktop (KDE Plasma, GNOME, Hyprland with mako), `osascript` on macOS, and a toast through `powershell.exe` under WSL.
-The unit template sets `DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus` so a user service can reach the session bus.
-Set `notify.desktop` to `auto` (the default), `on`, or `off`, `notify.urgency` to `low`, `normal`, or `critical`, and `notify.quiet_hours` to local `start` and `end` times:
+Set desktop notifications to `auto`, `on`, or `off`, and the other `notify` keys that [Desktop Notifications](fleet-daemon-rules.md#desktop-notifications) lists, the same way:
 
 ```bash
 python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set notify.desktop auto
 ```
 
-Each result is an event-log line, `NOTIFY <key> sent`, `NOTIFY <key> failed: <detail>`, or `NOTIFY <key> skipped: <reason>`.
-`fleet_monitor.py status` shows under `notify` the resolved mode, why `auto` resolved to off, and any active notifier degraded state.
+Set `notify.hung_excerpt` to `false` to omit a hung captain's last pane output, which is redacted and cut to 120 characters, from its notification.
 
-### Reading Wake Files
-
-Wake delivery follows [Safe-Send Integration](../../../docs/specs/agent-fleet.md#safe-send-integration).
-Use the wake id to recognize retries, and process any notified long wake file before moving it to `read/`.
-Pending or ambiguous references protect files from cleanup until reconciled.
-Other unread wake files expire after `prompting.wake_file_ttl_seconds`; read files are retained for `prompting.wake_file_retention_days`.
-
-### Reading Decision Log
-
-The daemon logs every tick decision to `~/.local/state/fleet-monitor/<fleet>/wake_log.yaml`:
+A captain, quartermaster, or admiral sends the operator a note with `fleet_notify.py note`, as [Desktop Notifications](fleet-daemon-rules.md#desktop-notifications) describes.
+Its limits sit under `notify.notes`, each optional with the default shown:
 
 ```bash
-tail -50 ~/.local/state/fleet-monitor/<fleet>/wake_log.yaml
+python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set notify.notes.title_max 60
+python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set notify.notes.body_max 300
+python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set notify.notes.urgent.per_sender_seconds 900
+python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set notify.notes.urgent.quiet_hours send
+python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set notify.notes.fyi.per_fleet_seconds 3600
+python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set notify.notes.fyi.quiet_hours hold
 ```
 
-The log is a YAML list of entries with `time`, `decision`, `reasons`, `skip_reason`, `send`, `wake_file`, `warnings`, and `alarm`, and it rotates to `wake_log.1.yaml` at `log.max_entries`.
-The `compacting-unverified` warning, for a lead kind with no `compacting` pattern, appears once per lead each time the daemon starts, not on every tick.
-A pool-low warning in an entry means fewer than `evergreen.min_units` unstarted pool tasks exist on the board.
+An interval of `0` turns its rate limit off; an urgent note's `quiet_hours` is `send` or `hold`, and an FYI note's is `hold`, `send`, or `drop`.
 
-### Stuck-Input Cards
+## Read Logs
 
-When a lead's input box holds the same unsubmitted draft for `prompting.stuck_input_ticks` ticks, the daemon calls `decision_log.py add --fleet <fleet> --key fleet-monitor:<fleet>:<lead>:stuck-input:<hash>`, and `close --fleet <fleet> --key ...` when the draft clears.
-It sets `AGENT_WORK_ROOT` to the lead's work area for both calls, so they never fall back to the per-user log.
-When the work area has no fleet log (`{root}/lead/decisions.yaml`, by default `agent_files/lead/decisions.yaml`) yet, the daemon first runs `decision_log.py init --fleet` once and logs it as `decision-log-init`; if that fails, it logs an error that names the command to run by hand.
-A card closed because the draft changed says so in its reason, and a new card tracks the new draft; a card closed because the box emptied says the box is empty again.
+Read the service journal, recent or live:
 
-### Reading the Event Log
+```bash
+journalctl --user -u fleet-monitor@<fleet>.service -n 50
+journalctl --user -f -u fleet-monitor@<fleet>.service
+```
 
-The coordinator event log is `$XDG_STATE_HOME/fleet-monitor/<fleet>/event_log.yaml`, one quoted YAML line per event stamped in UTC.
-[Coordinator Interfaces](./coordinator-interfaces.md#event-log) gives its format, writers, and rotation, and the agent-fleet skill gives the append command.
+Read the daemon's per-tick decisions, a YAML list whose keys [Tick Log](fleet-daemon-rules.md#tick-log) lists:
 
-### Modifying Policy
+```bash
+tail -50 "${XDG_STATE_HOME:-$HOME/.local/state}/fleet-monitor/<fleet>/wake_log.yaml"
+```
 
-Change policy settings with `fleet_monitor_policy.py`:
+The event log, `$XDG_STATE_HOME/fleet-monitor/<fleet>/event_log.yaml`, holds degraded states and notification results; [Quartermaster Interfaces](./quartermaster-interfaces.md#event-log) gives its format.
+Watchdog alerts are files in the policy's `operator_inbox`, else the quartermaster's `operator_inbox` or the covering admiral's `operator_inbox`, else cards in the first captain's decision log, as [Outside Watchdog](fleet-daemon-rules.md#outside-watchdog) describes.
+Read a long wake file named in a wake with `agent_mail.py drain` or `read`, which moves it to the inbox's `read/` directory.
+
+## Change the Policy
+
+Change settings with `set`; several KEY VALUE pairs in one call are validated together, and the daemon picks up the change at its next tick:
 
 ```bash
 python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set gates.min_other_agents_working 5
 python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set tick_seconds 300
 ```
 
-The daemon hot-reloads the policy at the next tick.
-Several KEY VALUE pairs go in one `set` call, applied and validated together, and an odd number of arguments is a usage error.
-`set` refuses invalid values at write time; the daemon rejects an invalid policy on reload, keeps running on the last good one and records the error in `wake_log.yaml`, and refuses to start on one.
-
-View the policy, or get one key:
+View the policy, or one key:
 
 ```bash
 python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py show
 python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py get gates.min_other_agents_working
 ```
 
-### Upgrade Note: No Idleness
+## Stop
 
-The default wake prompts now carry the short form of the skill's "No idleness" rule, and kickoff seeds new leads with it.
-An existing policy keeps its old text in every `prompt.*` key it already sets, until that key is cleared with `python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py set prompt.<key> ''`.
-Run `python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py prompt` to see the text a wake body now carries.
-
-### Stopping the Service
-
-Stop the daemon, and disable automatic start if it was enabled:
+Stop the daemon, and disable start at login if you enabled it:
 
 ```bash
 systemctl --user stop fleet-monitor@<fleet>.service
 systemctl --user disable fleet-monitor@<fleet>.service
 ```
 
-### Troubleshooting
+The daemon finishes the send under way, saves its state, and exits 0.
+
+## Troubleshooting
 
 If the service fails to start:
 
-1. Check policy validation: `python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py check`
+1. Check the policy: `python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py check`
 2. Check herdr is running: `herdr status`
-3. Check logs: `journalctl --user -u fleet-monitor@<fleet>.service -n 100`
-4. Verify work area path exists and is accessible
-5. Verify todos board file exists at the configured path
-6. If the status shows exit status 78, the daemon stopped on a configuration-fatal error (for example a missing tool path, an invalid policy, or a herdr skill without `--external-caller`) and systemd will not restart it; fix the cause from the journal, then start it again
+3. Check the journal: `journalctl --user -u fleet-monitor@<fleet>.service -n 100`
+4. Check that the work area and the todos board exist at the configured paths.
+5. Exit status 78 is a configuration-fatal stop, such as a missing tool, an invalid policy, or a herdr skill without `--external-caller`, and systemd does not restart it; fix the cause from the journal, then start the service again.
 
-If herdr is down, the daemon keeps running: it skips ticks with exponential backoff up to one hour, logs each skip, and resumes normal ticking, with a fresh startup sweep, once herdr returns.
-If the lead is missing, the daemon likewise skips and retries until the lead returns.
-If prompts are not delivered:
+While herdr is down or the captain is missing, the daemon keeps running, skips ticks, and resumes by itself.
+A seat-watch run that finds another watcher still holding the fleet's lock exits 3 and shows as failed for that run, as [Hang Watch and Seat Watch](fleet-daemon-rules.md#hang-watch-and-seat-watch) describes.
 
-1. Check wake preconditions in the logs
-2. Verify lead agent is in herdr workspace: `herdr agent list`
-3. Check cooldown and rate-limit settings; a wake with a hang reason (`stall-likely` or `blocked`) skips `prompting.max_prompts_per_hour`, because `hang_watch.min_minutes_between_wakes` already paces it
-4. Test manual prompt: `python3 ~/.agents/skills/herdr/scripts/herdr_send.py check lead`
+If wakes are not delivered:
 
-If prompts are delivered but ignored:
+1. Check the skip reasons in `wake_log.yaml`.
+2. Check the captain is in its herdr workspace: `herdr agent list`
+3. Check the cooldown and rate-limit settings.
+4. Test a manual send: `python3 ~/.agents/skills/herdr/scripts/herdr_send.py check captain`
 
-1. Check lead agent's input box is empty
-2. Verify lead is not compacting
-3. Check wake log for `herdr_send.py` exit codes and outcomes (see Fleet Monitor Daemon section in [Agent Fleet Coordination](../../../docs/specs/agent-fleet.md) for exit code meanings and required operator actions)
-4. Test wake reason evaluation: `python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py prompt`
+If wakes are delivered but ignored:
 
-## State Management
-
-Daemon state at `~/.local/state/fleet-monitor/<fleet>/state.yaml` tracks:
-
-- Per-agent output hashes for stall detection, keyed by agent name with a pane-ID fallback, computed after removing each kind's `stall_ignore` patterns
-- Last cadence timestamps for periodic reasons
-- Cooldown expiry
-- Rate-limit window
-
-The daemon loads the file at start, so cooldown, rate-limit, and cadence clocks survive restarts, and agents herdr no longer lists are dropped.
-A change of a lead's `work_area` or `name` on reload resets that lead's state.
-
-## Policy Schema
-
-See `skills/agent-fleet/references/policy-schema.yaml` for the policy as a JSON Schema document, including the list of supported keywords that defines the validator subset.
+1. Check the captain's input box is empty and the captain is not compacting.
+2. Look up the `herdr_send.py` exit codes in `wake_log.yaml` in the exit-code list in [`herdr_send.py` Exit Codes](fleet-daemon-rules.md#herdr_sendpy-exit-codes).
+3. Print the wake text: `python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py prompt`

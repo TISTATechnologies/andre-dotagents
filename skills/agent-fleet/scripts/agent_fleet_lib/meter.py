@@ -10,7 +10,7 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from . import yaml_lite
+from . import cli_tolerance, yaml_lite
 
 MAX_OUTPUT_BYTES = 65536
 KEYS = ("used_percent", "window_start", "resets_at")
@@ -29,10 +29,11 @@ class Reading:
 
     @property
     def ok(self) -> bool:
+        """Return whether the reading holds values."""
         return not self.error
 
 
-class Unreadable(Exception):
+class Unreadable(cli_tolerance.ToolError):
     """The fault that makes a reading unreadable; the message is our own text, never meter output."""
 
 
@@ -47,6 +48,7 @@ def number(value: float) -> str:
 
 
 def _timestamp(key: str, value: object) -> datetime:
+    """Return value as a UTC datetime; raise Unreadable when it is not an ISO timestamp with a time zone."""
     if not isinstance(value, str):
         raise Unreadable(f"{key} is not a timestamp")
     try:
@@ -81,6 +83,7 @@ def parse_output(text: str, read_at: datetime) -> Reading:
 
 
 def _kill_group(process: subprocess.Popen) -> None:
+    """Kill the command's process group; a group already gone is fine."""
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):

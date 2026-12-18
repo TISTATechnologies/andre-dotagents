@@ -10,7 +10,7 @@ from typing import Any
 
 from . import eventlog, file_repair
 from .lockfile import locked
-from .policy import policy_errors, policy_schema
+from .policy import fleet_terms, policy_errors, policy_schema
 from .watchlist import watch_errors
 from .yamlio import atomic_write, dump_yaml, plain
 
@@ -18,43 +18,56 @@ _DOUBLE_QUOTED_ITEM = re.compile(r'- "')
 
 
 def _policy_check(data: Any) -> str | None:
+    """Return why the repaired policy is still invalid, or None."""
     errors = policy_errors(data) if isinstance(data, dict) else ["the policy must be a mapping"]
     return "; ".join(errors) or None
 
 
+def _policy_aliases(data: Any, _text: str) -> list[str]:
+    """Accept permanent input aliases before the repair reader validates its schema."""
+    if isinstance(data, dict):
+        fleet_terms.policy(data)
+    return []
+
+
 def _watch_check(data: Any) -> str | None:
+    """Return why the repaired hang watch list is still invalid, or None."""
     return "; ".join(watch_errors(plain(data))) or None
 
 
 def _watch_extra(data: Any, _text: str) -> list[str]:
-    """Collapse an agent named twice under one lead into one entry."""
+    """Collapse an agent named twice under one captain into one entry."""
     repairs = []
-    for lead, names in (data.items() if isinstance(data, dict) else ()):
+    for captain, names in (data.items() if isinstance(data, dict) else ()):
         if isinstance(names, list) and len(set(map(str, names))) != len(names):
             names[:] = list(dict.fromkeys(names))
-            repairs.append(f"collapsed a repeated agent under lead {lead}")
+            repairs.append(f"collapsed a repeated agent under captain {captain}")
     return repairs
 
 
 def _event_check(data: Any) -> str | None:
+    """Return why the repaired event log is still invalid, or None."""
     if not isinstance(data, list) or not all(isinstance(item, str) for item in data):
         return "the event log must be a YAML list of quoted lines"
     return None
 
 
 def _event_extra(data: Any, text: str) -> list[str]:
-    """Re-quote each item written plain or single-quoted, since every event is a double-quoted line."""
-    items = [line for line in text.split("\n") if line.startswith("- ")]
-    return [f"re-quoted the item at line {text.split(chr(10)).index(line) + 1} with double quotes"
-            for line in items if not _DOUBLE_QUOTED_ITEM.match(line)] if isinstance(data, list) else []
+    """Report each item written plain or single-quoted; _write_events writes every event double-quoted."""
+    if not isinstance(data, list):
+        return []
+    return [f"re-quoted the item at line {number} with double quotes"
+            for number, line in enumerate(text.split("\n"), start=1)
+            if line.startswith("- ") and not _DOUBLE_QUOTED_ITEM.match(line)]
 
 
 def _write_events(data: Any, path: Any) -> None:
+    """Write the event log back as one double-quoted line per event."""
     atomic_write(path, "".join(eventlog.quoted_line(item) for item in data))
 
 
 POLICY = file_repair.Kind(lock=locked, write=lambda data, path: atomic_write(path, dump_yaml(data)),
-                          schema=policy_schema(), check=_policy_check)
+                          schema=policy_schema(), check=_policy_check, normalise=_policy_aliases)
 WATCH = file_repair.Kind(lock=locked, write=lambda data, path: atomic_write(path, dump_yaml(data)),
                          check=_watch_check, normalise=_watch_extra)
 EVENTS = file_repair.Kind(lock=locked, write=_write_events, check=_event_check, normalise=_event_extra)

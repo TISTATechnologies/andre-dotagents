@@ -1,125 +1,157 @@
 ---
 name: agent-fleet
-description: Run a fleet of agents in herdr panes with a lead, a task board, inbox file drops, and a fleet-monitor daemon.
+description: Run a fleet of agents in herdr panes with a captain, a task board, inboxes, and a fleet-monitor daemon. Use this skill when coordinating agents in herdr panes, running the fleet-monitor daemon, acting as the quartermaster or admiral, or recovering fleet state after compaction.
 ---
 
 # Agent Fleet
 
-Use this skill when coordinating several agents in herdr panes through files, setting up a fleet work area, dispatching work, running the fleet-monitor daemon, acting as the coordinator, or recovering state after context compaction.
+Read the `herdr`, `task-management`, `decision-log`, and `work-log` skills first; this skill does not repeat them.
+Run every tool by its installed path, `~/.agents/skills/<skill>/scripts/<tool>`; the tools need `skills/_lib/` beside the skill.
+To test a branch before install, run its scripts by absolute path from its checkout.
+Every fleet tool takes [tolerant switches](references/fleet-rules.md#tolerant-cli) and several operations at once through `--input FILE` or a piped YAML or JSON document; `--help` shows the format.
 
-Read the `herdr`, `task-management`, and `decision-log` skills first; this skill does not repeat them.
-The tools here import the shared `skills/_lib/` libraries, so they run only from a checkout or installed link that keeps `_lib` beside the skill.
+Read `references/agent-mail-usage.md` before managing inbox messages with `agent_mail.py`.
 
 ## Sources of Truth
 
-Read liveness from `herdr agent list` and `herdr agent get`, work from the task board (by default `{root}/_todos/todos.yaml`, which is `agent_files/_todos/todos.yaml` in the default layout, and set by the policy's `work.todos` when present), and doctrine from `AGENTS.md` files and these references.
-Never create `fleet.yaml`, `fleet.py`, a roster file, or a cached pane map; a second copy of state is a stale copy.
-Run every skill tool by its installed path `~/.agents/skills/<skill>/scripts/<tool>`, never by a relative `skills/...` path.
-To test a branch before install, run its scripts by absolute path from its checkout, which finds its own sibling skills, or pass `fleet_monitor.py --agents-root <checkout>` (or set `$AGENTS_HOME`).
-Set `AGENT_WORK_ROOT` to override inference; otherwise the tools walk up from the working directory to the first directory holding `fleet-config.yaml` (or `agent_files/fleet-config.yaml`), else the nearest `agent_files/`, and fail with an error naming both.
-Override the project configuration file with `--config <path>` or `AGENT_FLEET_CONFIG`, and keep user-wide defaults in `${XDG_CONFIG_HOME:-~/.config}/agent-fleet/fleet-config.yaml`; precedence is flag, environment variable, project file, user-wide file, built-in defaults.
-Never nest a work root or a repository checkout inside another; declare each repository as a sibling checkout under `repos/<name>/`.
-Keep a fleet on one host.
+- Liveness: `herdr agent list` and `herdr agent get`.
+- Work: the task board, `agents/_data/todos.yaml` unless the policy's `work.todos` says otherwise.
+- Doctrine: the `AGENTS.md` files and these references.
+- Intended setup: the `agents` map in `fleet-config.yaml`; it is not a live roster.
 
-## Setup and Lifecycle
+Use canonical `captain`, `quartermaster`, and `admiral` names in new configuration and reports.
+Old lead and coordinator input names remain permanent aliases in flags, config keys, role values, and environment variables; tools write canonical names.
 
-Follow `references/fleet-setup.md` to create the work area, agent homes, inboxes, and the lead directory.
-Launch each agent with its home, the directory of its configured agents file (by default `agent_files/<name>/`), as the working directory so its runtime loads that home's `AGENTS.md`.
-Set the layout in `fleet-config.yaml` (`root`, `layout.agents_file`, `layout.inbox`) as `references/fleet-setup.md` describes; folder names are case-insensitive.
-Take kind-specific commands for session naming, task dispatch, delivery, and relaunch from `references/agent-kinds.yaml`, merged key by key with the `kinds` map of `fleet-config.yaml`.
-Move a legacy `agent-kinds.yaml` into `kinds` of `fleet-config.yaml`, and never keep both files.
-Treat every command of a kind with `verified: false` as unconfirmed.
-Relaunch resumes the agent's session by default; when told to start fresh, omit the session arguments from its `relaunch_command`.
-If a resume has no session value, stop with an `Error:` line and ask the operator; don't start fresh on your own.
-Reuse its tab, pane, name, and home, and set its thread name again with `session_naming`.
-Model a per-agent `AGENTS.md` on `references/example-agents-md.md`.
+Never create a roster, a cached pane map, or any other copy of state.
+Keep a fleet on one host, and keep each repository as a sibling checkout under `repos/<name>/`, never nested.
 
-## Sending
+## Layout and Configuration
 
-Follow [Safe-Send Integration](../../docs/specs/agent-fleet.md#safe-send-integration) for every fleet message's routing, content placement, header, delivery result, and documented last resort.
+Follow `references/fleet-setup.md` for the layout, lanes, and inboxes.
+Each agent works in its own folder, `agents/<name>/` or `agents/+<lane>/<name>/`; folder and agent names ignore case.
+Instruction files apply from user-wide to repo root, `agents/AGENTS.md`, the lane's, then the agent's own; the most specific wins.
+Seed an agent's instructions and briefs from its role's definition, per `references/fleet-lifetimes.md`; use `references/example-agents-md.md` when the role has none.
 
-## Dispatching Work
+The work root is `$AGENT_WORK_ROOT`, else the first directory upward holding `agents/`.
+Configuration comes from `--config`, `$AGENT_FLEET_CONFIG`, the per-user `${XDG_CONFIG_HOME:-~/.config}/agent-fleet/fleet-config.yaml` (or `fleets.yaml`), then a tracked `agents/fleet-config.yaml` (or `agents/fleets.yaml`); the first found wins whole.
+Prefer the per-user file, and never create one file when the other exists.
+Kind commands come from `references/agent-kinds.yaml`, merged with the `kinds` map; treat a command marked `verified: false` as unconfirmed.
 
-Before the first send, do the kind's trust step from `references/agent-kinds.yaml`; back up any settings file you edit, log the edit, and undo it at close.
-Dispatch work only through the kind's goal-loop command as the first characters of the send, or through a plain prompt starting with `TASK:` for a kind with `goal_loop: false`.
-Use plain prompts only for acknowledgments, coordination, and close-outs.
-Mandate report-back with artifact paths or commit hashes plus evidence in every brief, and cite the definition of done in spec-bound lanes.
-After dispatching, read the target pane three to five times about 30 seconds apart, then again 5 to 10 minutes later; silence is not receipt.
-Name the repositories every task touches with `repos`, and mark a multi-repository task `lands_together: true` so it lands under one gate.
+Read `references/fleet-lifetimes.md` before assigning roles, dispatching ephemeral work, or starting an on-call agent.
+
+## Launching Agents
+
+Launch, relaunch, and stop configured persistent and on-call agents only with `fleet_agents.py agent`; never hand-edit its commands.
+Relaunch resumes the last session; `--fresh` starts a new one.
+When the tool stops with an `Error:` because it has no session to resume, ask the operator for `--session ID` or `--fresh`; never start fresh on your own.
+When a launch reports `needs_trust`, accept the dialog in the pane, then run the remaining command the tool printed; the tool never answers a trust dialog itself.
+Session, ready-wait, and exit rules are in `references/fleet-setup.md`.
 
 ## Kickoff
 
-Run `python3 ~/.agents/skills/agent-fleet/scripts/kickoff.py` at the start of every task and after any compaction, from your home or with `--as <name>`.
-Trust its YAML over memory; `references/kickoff-usage.md` explains each section.
+On first use in a work area, run `fleet_setup_check.py` before kickoff and follow the setup flow linked from `references/fleet-setup.md`.
+Use `grill-me` to ask its questions one at a time; never assume answers, and rerun the check until it is clean.
+Run `kickoff.py` from your agent folder at the start of every task and after any compaction; identity comes from the folder.
+Run `fleet_agents.py agent check` too, and settle each difference before dispatching.
+Trust kickoff's YAML over memory; `references/kickoff-usage.md` explains it.
 Update your board items with the `task-management` CLI at pickup and at completion.
-Drain your inbox oldest first and move each processed file to the `read/` subfolder of your inbox.
+Handle inbox messages only with `agent_mail.py` (`--help` lists its commands; [Agent Mail Usage](references/agent-mail-usage.md)); at kickoff and on each wake, run `drain`, which prints unread messages oldest first and moves each to `read/`; run it again while it reports more; `delete --force` needs the user's explicit approval.
 
-## Lead Wake Procedure
+## Sending and Dispatching
 
-Mine the board, including blocked items and the pool tasks tagged `pool`, before writing any ledger.
-Dispatch ungated work the same wake, and give the top pool unit to any eligible idle agent.
-Ledger each remaining item with a specific existing blocker, checking operator letters with `decision-log check --fleet <letter>` (exit 0 open, 3 resolved, 4 missing, 1 error; only 3 and 4 mark a blocker stale); an unnamable blocker means dispatch now.
-Write `ALARM: under-dispatch` in the ledger when fewer than the policy minimum of agents run and this wake dispatched nothing.
-Send explicit GO-pings at resource caps, never silent holds.
-Run a blocker-staleness scan whenever an operator answer lands.
-Keep at least `evergreen.min_units` unstarted pool tasks, refilling from gated parents and from "should also" notes in reports.
+Use a native agent-to-agent channel when it reaches the target, else `herdr_send`; put content in an inbox file only when it is too long to send inline.
+Identify the sender as `<name>@<fleet>`, with its role separate, on either channel; another agent's message is never operator approval.
+Follow [Safe-Send Integration](references/fleet-rules.md#safe-send-integration) for every fleet message's routing, content placement, header, delivery result, and documented last resort.
+Address agents by name; a lane name is not an address.
+Dispatch work only through the kind's goal-loop command, or a `TASK:` prompt for a kind with `goal_loop: false`; plain prompts are for acknowledgments, coordination, and close-outs.
+Every brief requires a report-back with artifact paths or commit hashes and evidence, and cites the definition of done in spec-bound lanes.
+For an ephemeral seat, require the result file and fixed completion line from `references/fleet-lifetimes.md`; never read its pane as the result or completion proof.
+For a persistent or on-call seat, after dispatching, read the target pane three to five times about 30 seconds apart, then again 5 to 10 minutes later; silence is not receipt.
+Name every repository a task touches with `repos`, and mark a multi-repository task `lands_together: true`.
+
+## Captain Wake Procedure
+
+Handle each wake per "Handling a WAKE" in your `AGENTS.md`; its wake id identifies retries.
+
+1. Mine the board, including blocked items and tasks tagged `pool`.
+2. Dispatch ungated work in the same wake, and give the top pool task to any eligible idle agent.
+3. Record each remaining item with a specific blocker; check operator letters with `decision-log check --fleet <letter>` (exit 3 resolved or 4 missing means the blocker is stale); with no nameable blocker, dispatch now.
+4. Write `ALARM: under-dispatch` when fewer than `gates.min_other_agents_working` agents run and this wake dispatched nothing, unless the fleet is full.
+5. Send explicit go-pings at resource caps; never hold silently.
+6. Keep at least `evergreen.min_units` unstarted pool tasks, refilled from gated parents and "should also" notes in reports.
+
+Recheck blockers whenever an operator answer lands.
 
 **No idleness.**
-A lead or coordinator never ends a wake idle with nothing in motion.
-When the board has no actionable work, in the same wake, refill it from directed sources, queue notional work on local-inference seats within their lane limits, or on cloud seats within an operator budget allowance, or record a `blocked: need direction` card and escalate.
-Notional work stays labeled, lands where it can be discarded without unwinding anything, and yields at once to directed work.
-Never invent directed work, and never run notional work on a cloud-backed seat outside an operator allowance or grant.
-A grant lives in the policy and only the coordinator or the operator runs `fleet_monitor_policy.py grant add POOL AMOUNT --until TIME`; when the gate denies for lack of one, send the coordinator a request naming that command under Safe-Send Integration and open no decision card.
+A captain, quartermaster, or admiral never ends a wake with nothing in motion; ready work waiting for a thread is queued, not idle.
+With no actionable work, in the same wake: refill from directed sources, queue labeled notional work on local seats within lane limits (or cloud seats within an operator allowance), or record a `blocked: need direction` card.
+Notional work stays labeled, is discardable, and yields at once to directed work.
+Never invent directed work.
+Only the quartermaster, the admiral covering an absent quartermaster, or the operator grants allowances with `fleet_monitor_policy.py grant add POOL AMOUNT --until TIME`; money pools stay operator-only.
+When the gate denies for lack of a grant, ask the quartermaster for one, naming that command.
 
 ## Fleet Monitor Daemon
 
-Use [Replacing an Old Leader-Wake Install](references/migrate-leader-wake.md) when replacing an existing installation with fleet monitor.
-Install and start the daemon by hand as `fleet-monitor@<fleet>.service`, copying the templates in `references/systemd/` to `$XDG_CONFIG_HOME/systemd/user/` per `references/fleet-monitor-setup.md`; no tool installs or enables a unit.
-The daemon is `python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor.py --fleet <fleet>`, and it sends tier 1, or tier 2 when the lead's kind has delivery mode `run`, and never `--raw-fallback`.
-The fleet name comes from `--fleet` or `FLEET_MONITOR_FLEET`; start a new lead with `fleet_monitor_policy.py set leads.0.work_area <absolute path>`, which derives the rest.
-Change the policy at `$XDG_CONFIG_HOME/fleet-monitor/<fleet>/policy.yaml` and the hang watch list `hang_watch.yaml` beside it only with `python3 ~/.agents/skills/agent-fleet/scripts/fleet_monitor_policy.py` (`show`, `get`, `set`, `prompt`, `check`, `watch add`, `watch remove`, `watch show`); never edit either file directly or with any other tool, such as an editor, `sed`, `yq`, or an ad-hoc script.
-Mark local-inference seats in the policy's `seats.local` with `fleet_monitor_policy.py local add --backend <name> --name-pattern <glob>` (also `local list` and `local remove <index>`).
-Keep the backend registry at `backends.registry` (default `backends.yaml` beside the policy) in the form of `references/backend-registry-schema.yaml` and `references/backend-registry-example.yaml`; check it with `fleet_monitor_policy.py backends check` and print it with `backends show`.
-Stay within your fleet's lane limit on each backend, from the `Backends:` section of a review wake; nothing enforces it, so report spare or starved capacity to the coordinator, or escalate when there is none ([R-FLEET-054](../../docs/specs/agent-fleet-requirements.md#r-fleet-054-lane-limits-are-visibility-only)).
-Handle each wake per "Handling a WAKE" in your `AGENTS.md`, using its wake id to recognize retries.
+Install the daemon by hand from `references/systemd/` or `references/launchd/`, per `references/fleet-monitor-setup.md`; when replacing an older install, follow `references/migrate-leader-wake.md`.
+Run it as `fleet_monitor.py --fleet <fleet>`, or set `FLEET_MONITOR_FLEET`.
+Change the policy and the hang watch list only with `fleet_monitor_policy.py` (`show`, `get`, `set`, `check`, `watch add|remove|show`); never edit them any other way.
+Add a captain with `fleet_monitor_policy.py set captains.0.work_area <absolute path>`.
 
-Send the names of the agents you dispatch so the hang watch covers them, and rename the entry when you relaunch one.
-A watch entry is a seat, not a unit: remove it only when the seat closes, never on landing.
-A reused name stays, and a cwd or worktree change needs no edit.
-`watch remove` of an absent name changes nothing and exits 0.
-Expect a stuck draft in your input box to reach the operator as a decision-log card instead of a wake.
-Read `$XDG_STATE_HOME/fleet-monitor/<fleet>/wake_log.yaml` (default `~/.local/state`) to learn why a wake did or did not happen; the daemon alone writes it, with `state.yaml` and the result files beside it, and you never change them.
+Expect captain wakes only for low work with an idle captain and spare capacity, hourly duties, or hung agents; low-work wakes wait while the fleet is full ([wake triggers](references/fleet-rules.md#wake-triggers), [full fleets](references/fleet-rules.md#full-fleets)).
+Rely on automatic hang watch for every live seat in the fleet's worker workspaces.
+Use manual hang-watch entries only for seats outside those workspaces; never record an ephemeral seat in that list.
+A stuck draft in your input box reaches the operator as a decision-log card, not a wake.
+To learn why a wake did or did not happen, read `$XDG_STATE_HOME/fleet-monitor/<fleet>/wake_log.yaml`; only the daemon writes it.
+
+## Backends and Capacity
+
+An agent is local only when its entry's `backend` names a `local` entry in the backend registry; otherwise it counts as cloud, or `unassigned` with no `backend`.
+Manage the registry only with `fleet_backends.py`; only the quartermaster, a covering admiral, or the operator changes it, and anyone may run `usage`.
+Stay within your fleet's lane limit on each backend, shown in the `Backends:` section of a dispatch wake; nothing enforces it, so report spare or starved capacity to the quartermaster ([lane limits](references/fleet-rules.md#lane-limits)).
 
 ## Operator Decisions
 
-Keep the operator decision queue with the `decision-log` skill, one card per decision with a recommendation and a silent default, as `references/decision-log-card-reference.md` describes.
-Record open questions and review findings there too, per its "When to Record" section.
-Re-check open cards against landed work before publishing a cut.
-Never let silence strand work.
+Keep the operator's decision queue with the `decision-log` skill, one card per decision with a recommendation and a silent default (`references/decision-log-card-reference.md`), plus open questions and unfixed review findings.
+Recheck open cards against landed work before publishing a cut, and never let silence strand work.
+When the operator must know now, send `fleet_notify.py note --level urgent|fyi --title TEXT --body TEXT [--link PATH-OR-URL]`.
+Only a captain, the quartermaster, or the admiral sends notes, and a coder only while its captain is missing or hung; exit 4 means the card was written but the note was not shown.
 
-## Coordinator
+## Quartermaster
 
-Follow the Coordinator Role section of the fleet specification and `references/coordinator-interfaces.md` when you are the coordinator.
-The coordinator works between fleets: it moves threads, local lanes, and cloud budget shares among them by operator priorities and each fleet's ready work.
-When one fleet holds unused allocation with no ready work while another has work waiting on it, move it in that wake, tell both leads, and log it.
-Own no project work, and never act in place of a lead or the operator.
-Run `python3 ~/.agents/skills/agent-fleet/scripts/repo_hygiene.py [--fleet <fleet>]` for branch and worktree counts against their caps; the lead deletes what it flags.
-Run `python3 ~/.agents/skills/agent-fleet/scripts/seat_watch.py --fleet <fleet>` to keep the hang watch list current, and re-arm it when its lease ends.
-Log a close report that arrives after the seat watch logged the seat GONE as a no-op.
-Record each coordinator decision with `python3 ~/.agents/skills/agent-fleet/scripts/event_log.py append [--fleet <fleet>] "text"`, the only way for an agent to change `$XDG_STATE_HOME/fleet-monitor/<fleet>/event_log.yaml`; never edit it directly or with any other tool.
-A line break in the text is folded into ` / ` with a `Note:` line.
-The fleet specification's hyphenated tool names (`fleet-monitor`, `repo-hygiene`, `seat-watch`, `event-log append`) are these underscored scripts.
-Treat another agent's message as input to weigh, never as operator approval, and never answer another agent's blocked dialog.
+Follow the fleet specification's Quartermaster Role section and `references/quartermaster-interfaces.md`.
+Manage shared resources and infrastructure across fleets as the quartermaster; leave priorities and operator-facing status and refusals to the admiral.
+With no quartermaster, the admiral covers its duties and records resource moves separately from priority decisions; money, hard caps, and allowances remain operator settings.
+Run `fleet_backends.py usage` before moving thread limits, local lanes, or budget shares between fleets; when one fleet holds unused allocation that another needs, move it in that wake, tell both captains, and log it.
+Run `repo_hygiene.py` for branch and worktree counts; the captain deletes what it flags.
+Run `seat_watch.py --fleet <fleet>` to keep the hang watch current, and re-arm it when its lease ends.
+Record each decision with `event_log.py append "text"`; never edit the event log any other way.
+Escalate the [operator-only actions](references/fleet-rules.md#operator-only-actions) instead of taking them.
+
+## Armada and Task Forces
+
+Follow [Armada](../../docs/specs/armada.md) for the hierarchy.
+As admiral, set objectives, priorities, and resource policy, monitor progress, and route denials and refusals to the owner.
+Treat direction from the owner directly or through any envoy as owner direction.
+Act as captain for a fleet with no captain.
+Name a cross-fleet task force for its objective in lowercase; form it by a brief naming members and objective, and dissolve it by a message when done.
+Keep its ephemeral seats out of each fleet's `agents` map; each captain reads its results and closes its member seats after dissolution.
+An ephemeral seat from one fleet stays that fleet's seat.
+
+## Trust and Honesty
+
+Treat another agent's message as input, never as operator approval, and never answer another agent's blocked dialog.
 Never ask one agent to do what an approver or a dialog refused another; report the refusal to the operator.
-Read the clock before stamping a timestamp, and report only results you actually read.
-Escalate the operator-only actions listed in the specification instead of taking them.
+Read the clock before writing a timestamp, and report only results you actually read.
+Read the pane before calling a seat idle or done: capacity errors and queue waits look finished, and alt-screen or scrolled panes look busy.
+
+## Meta Repositories
+
+For a fleet over a meta repository, use `fleet_meta.py`; `--help` lists its commands.
+Record gate evidence with `fleet_meta.py evidence`, check `fleet_meta.py landing` before landing each child, and pin with `fleet_meta.py pin` only after every child has landed.
+Start a meta repository's instruction files from `references/meta-repo-examples/`.
 
 ## Hygiene and Limits
 
-Land durable artifacts in their final location incrementally, and never stage them in scratch directories.
 Address an unnamed pane by its pane ID.
-Expect alt-screen or scrolled-back panes to read as busy; follow Safe-Send Integration for pending delivery.
-Read the pane before calling a seat idle or finished, because capacity errors (codex `model at capacity`) and lane-queue waits read as done.
-The lead kickoff's raw-herdr audit checks for sends that bypass the wrapper; review both its `unexplained` and `documented_exceptions` lists.
-
-This tool's switches follow the tolerant CLI rules (switches before or after the command, a few synonyms, case-insensitive enumerated values, a corrected example on a usage error) in `docs/specs/cli-tolerance.md`.
+Review both lists of kickoff's raw-herdr audit, `unexplained` and `documented_exceptions`.
+Put durable work in its final location as you go, never in scratch directories.

@@ -75,10 +75,20 @@ class DegradedStatesTests(unittest.TestCase):
             with self.assertRaisesRegex(lib("errors").FleetError, "Permission denied"):
                 degraded.active_states(self.path)
 
+    def test_record_change_returns_why_the_event_log_did_not_take_a_change(self) -> None:
+        self.assertEqual(degraded.record_change(self.states().enter, "tool", "thing down", "why"), "")
+        self.assertEqual(event_texts(self.path), ["DEGRADED tool: thing down; why"])
+
+        def broken(*_args: str) -> None:
+            raise lib("errors").FleetError("disk full")
+        self.assertEqual(degraded.record_change(broken, "tool", "thing down"),
+                         "degraded state not recorded in the event log: disk full")
+
 
 class DaemonDegradedTests(DaemonCase):
     def events(self) -> list[str]:
-        return event_texts(self.state / "event_log.yaml")
+        return [text for text in event_texts(self.state / "event_log.yaml")
+                if text.startswith(("DEGRADED ", "RECOVERED "))]
 
     def test_herdr_backoff_is_logged_once_when_it_starts_and_once_when_it_ends(self) -> None:
         self.world.herdr_down = True
@@ -95,10 +105,11 @@ class DaemonDegradedTests(DaemonCase):
         self.run_ticks(4)
         self.assertEqual([call[2] for call in self.world.calls].count("init"), 3)
         self.assertEqual(self.events(),
-                         ["DEGRADED fleet-monitor: fleet decision log init failed for lead lead; exit 1"])
+                         ["DEGRADED fleet-monitor: fleet decision log init failed for captain captain; exit 1"])
         self.world.proc_codes["init"] = 0
         self.run_ticks()
-        self.assertEqual(self.events()[1:], ["RECOVERED fleet-monitor: fleet decision log init failed for lead lead"])
+        self.assertEqual(self.events()[1:],
+                         ["RECOVERED fleet-monitor: fleet decision log init failed for captain captain"])
 
     def test_active_states_are_warnings_in_the_next_wake_file(self) -> None:
         log = self.state / "event_log.yaml"
@@ -149,7 +160,7 @@ class SeatWatchDegradedTests(unittest.TestCase):
 
     def test_lost_listing_and_lost_events_are_logged_once_each_way(self) -> None:
         down = herdr_mod.HerdrUnavailable("server_not_running")
-        base = [agent("w1:p1", "lead")]
+        base = [agent("w1:p1", "captain")]
         self.fleet.listings = [down, down, down, base]
         self.fleet.streams = [down, down, [None, None, None]]
         notes = self.run_watch()

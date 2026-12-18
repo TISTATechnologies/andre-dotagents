@@ -51,7 +51,8 @@ install-markdownlint:
         git clone --depth 1 "$REPO_URL" "$REPO_DIR"
     else
         git -C "$REPO_DIR" fetch origin main
-        git -C "$REPO_DIR" merge --ff-only origin/main || true
+        git -C "$REPO_DIR" merge --ff-only origin/main ||
+            echo "Warning: $REPO_DIR has diverged from origin/main; keeping its current rules." >&2
     fi
     ln -sfn "$REPO_DIR/markdownlint-rules" "$RULES_DIR"
     echo "Custom markdownlint rules installed in $RULES_DIR."
@@ -192,17 +193,21 @@ test-python:
     done
     python3 -m unittest "${modules[@]}"
 
-# Run the PowerShell installer tests with the local pwsh. When pwsh is absent,
+# Run the PowerShell installer tests with the local pwsh, else in a container
+# through test-powershell-container when podman or docker is present. With neither,
 # print that the tests were not run and exit 0. That skip is not a pass.
-# just test-powershell-container is the local check that actually runs them,
-# and just test-powershell-readonly is the CI check: it fails when pwsh is missing.
+# just test-powershell-readonly is the CI check: it fails when pwsh is missing.
 test-powershell:
     #!/usr/bin/env bash
     set -euo pipefail
     cd "{{ root_dir }}"
     if ! command -v pwsh >/dev/null 2>&1; then
-        echo "pwsh not installed; PowerShell installer tests were not run."
-        echo "This skip is not a pass. Run: just test-powershell-container"
+        if command -v podman >/dev/null 2>&1 || command -v docker >/dev/null 2>&1; then
+            echo "pwsh not installed; running the PowerShell installer tests in a container."
+            exec "{{ just_executable() }}" --justfile "{{ justfile() }}" test-powershell-container
+        fi
+        echo "pwsh not installed, and neither podman nor docker; PowerShell installer tests were not run."
+        echo "This skip is not a pass."
         exit 0
     fi
     python=$(command -v python3 || command -v python)
@@ -347,10 +352,10 @@ private-fork-setup *ARGS:
 private-fork-sync *ARGS:
     @bash "{{ root_dir }}/scripts/private_fork_sync.sh" --runner local {{ ARGS }}
 
-# Remove locally installed lint tooling and caches.
+# Remove locally installed lint tooling, caches, and the generated agents.
 clean:
     #!/usr/bin/env bash
     set -euo pipefail
     cd "{{ root_dir }}"
     rm -rf .markdownlint-repo .markdownlint-rules .ci_scripts/__pycache__ scripts/__pycache__ generated
-    echo "Removed local lint tooling and caches."
+    echo "Removed local lint tooling, caches, and generated agents."

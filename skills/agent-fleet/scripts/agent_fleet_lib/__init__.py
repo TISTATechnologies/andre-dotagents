@@ -1,4 +1,4 @@
-"""Library behind the agent-fleet tools: kickoff, fleet-monitor, its policy CLI, and the coordinator tools."""
+"""Library behind the agent-fleet tools: kickoff, fleet-monitor, its policy CLI, and the quartermaster tools."""
 
 import importlib
 import sys
@@ -20,6 +20,7 @@ schema_lite = importlib.import_module("schema_lite")
 locked_file = importlib.import_module("locked_file")
 fleet_config = importlib.import_module("fleet_config")
 cli_tolerance = importlib.import_module("cli_tolerance")
+config_paths = importlib.import_module("config_paths")
 file_repair = importlib.import_module("file_repair")
 herdr_events = importlib.import_module("herdr_lib.events")
 herdr_checks = importlib.import_module("herdr_lib.checks")

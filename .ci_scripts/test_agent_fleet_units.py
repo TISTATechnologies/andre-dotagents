@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Tests for the shipped systemd user unit templates: they parse, and every ExecStart names a shipped script."""
+"""Tests for the shipped systemd user unit templates and the time-bounded child processes the fleet tools run."""
 
 from __future__ import annotations
 
 import configparser
 import re
+import subprocess
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -12,6 +13,8 @@ from unittest import mock
 from agent_fleet_test_support import lib
 
 bounded = lib("bounded")
+errors = lib("errors")
+hygiene = lib("hygiene")
 
 SKILL = Path(__file__).resolve().parent.parent / "skills" / "agent-fleet"
 UNITS = SKILL / "references" / "systemd"
@@ -48,7 +51,7 @@ class UnitTemplateTests(unittest.TestCase):
         self.assertNotIn("HERDR_ENV", (UNITS / "fleet-monitor@.service").read_text(encoding="utf-8"))
 
     def test_hygiene_unit_treats_over_cap_as_success(self) -> None:
-        unit = parse(UNITS / "coordinator-hygiene@.service")
+        unit = parse(UNITS / "quartermaster-hygiene@.service")
         self.assertEqual(unit["Service"]["SuccessExitStatus"], "3")
 
     def test_templates_say_they_are_not_installed(self) -> None:
@@ -71,10 +74,37 @@ class KillGroupTests(unittest.TestCase):
         proc.kill.assert_not_called()
 
 
+class GitRunnerTests(unittest.TestCase):
+    def test_a_hung_git_call_is_killed_and_reported(self) -> None:
+        hung = subprocess.TimeoutExpired(["git"], hygiene.GIT_TIMEOUT_SECONDS)
+        with mock.patch.object(hygiene, "run_bounded", side_effect=hung) as run:
+            with self.assertRaisesRegex(errors.FleetError, r"git status timed out after 60 s in /repo"):
+                hygiene.git_runner(["status"], Path("/repo"))
+        self.assertEqual(run.call_args.args[2], hygiene.GIT_TIMEOUT_SECONDS)
+
+    def test_a_failed_git_call_names_the_repository(self) -> None:
+        failed = (128, "", "fatal: not a git repository\n")
+        with mock.patch.object(hygiene, "run_bounded", return_value=failed):
+            with self.assertRaisesRegex(errors.FleetError, r"^git status failed in /repo: fatal: not a git repo"):
+                hygiene.git_runner(["status"], Path("/repo"))
+
+
+class SkillUsesTheToolTest(unittest.TestCase):
+    """R-FLEET-139: launch, relaunch, and stop go through the agent tool, and kickoff runs agent check."""
+
+    def test_the_skill_directs_the_agent_tool_and_checks_at_kickoff(self) -> None:
+        text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("Launch, relaunch, and stop configured persistent and on-call agents only with "
+                      "`fleet_agents.py agent`; never hand-edit its commands.", text)
+        kickoff = text.split("## Kickoff", 1)[1].split("## ", 1)[0]
+        self.assertIn("fleet_agents.py agent check", kickoff)
+        self.assertIn("- Intended setup: the `agents` map in `fleet-config.yaml`; it is not a live roster.", text)
+
+
 class NoIdleSingleHomeTest(unittest.TestCase):
     """R-FLEET-047: the full "No idleness" wording lives once, in the skill; everything else carries the short form."""
 
-    RULE_LINE = "A lead or coordinator never ends a wake idle with nothing in motion."
+    RULE_LINE = "A captain, quartermaster, or admiral never ends a wake with nothing in motion"
 
     def test_full_rule_lives_once_in_the_skill(self) -> None:
         repo = SKILL.parent.parent

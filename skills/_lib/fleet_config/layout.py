@@ -18,6 +18,10 @@ class FleetConfigError(ValueError):
     """The fleet configuration is missing, invalid, or names folders that differ only in case."""
 
 
+class FleetSelectionError(FleetConfigError):
+    """The selected configuration cannot identify one fleet mapping."""
+
+
 def check_template(key: str, template: str, agents_file: bool) -> None:
     """Raise FleetConfigError on an unknown placeholder, or an agents file without one whole name component."""
     for token in TOKEN.findall(template):
@@ -35,7 +39,10 @@ def check_inside(key: str, relative: str) -> None:
         raise FleetConfigError(f"{key}: {relative!r} must be relative to the work root")
     depth = 0
     for part in relative.replace("\\", "/").split("/"):
-        depth += -1 if part == ".." else int(part not in ("", "."))
+        if part == "..":
+            depth -= 1
+        elif part not in ("", "."):
+            depth += 1
         if depth < 0:
             raise FleetConfigError(f"{key}: {relative!r} escapes the work root")
 
@@ -53,10 +60,13 @@ def _entries(directory: Path, part: str | None = None) -> list[Path]:
 
     Two results that differ only in case are the hard error of Resolving Paths.
     """
+    def wanted(entry: Path) -> bool:
+        if part is None:
+            return entry.is_dir() and not entry.name.startswith("_")
+        return entry.name.casefold() == part.casefold()
+
     try:
-        found = sorted(entry for entry in directory.iterdir()
-                       if (entry.is_dir() and not entry.name.startswith("_") if part is None
-                           else entry.name.casefold() == part.casefold()))
+        found = sorted(entry for entry in directory.iterdir() if wanted(entry))
     except OSError:
         return []
     seen: dict[str, Path] = {}
@@ -95,20 +105,42 @@ def infer_name(work_root: Path, cwd: Path, agents_file: str, root: str) -> str |
         candidate = cwd.resolve().relative_to(work_root.resolve()).parts[:len(template)]
     except ValueError:
         return None
+    full = cwd.resolve().relative_to(work_root.resolve()).parts
+    name_at = next(index for index, part in enumerate(template) if part in NAME_TOKENS)
+    if len(full) > name_at and full[name_at].startswith("+"):
+        full = (*full[:name_at], *full[name_at + 1:])
+        candidate = full[:len(template)]
     if len(candidate) != len(template) or not all(part in NAME_TOKENS or part.casefold() == actual.casefold()
                                                   for part, actual in zip(template, candidate)):
         return None
     name = next(actual for part, actual in zip(template, candidate) if part in NAME_TOKENS)
-    return None if name.startswith("_") else name
+    return None if name.startswith(("_", "+", "-")) else name
 
 
-def discover(work_root: Path, agents_file: str, root: str) -> list[tuple[str, Path]]:
-    """Return (name, home) for each agent the agents file template finds under work_root (Agent Discovery)."""
-    candidates: list[tuple[Path, str]] = [(work_root, "")]
+def discover(work_root: Path, agents_file: str, root: str) -> list[tuple[str, Path, Path | None]]:
+    """Return (name, home, lane folder), carrying the lane at the template name component."""
+    candidates: list[tuple[Path, str, Path | None]] = [(work_root, "", None)]
     for part in _directory_parts(agents_file, root):
         if part in NAME_TOKENS:
-            candidates = [(entry, entry.name) for directory, _ in candidates for entry in _entries(directory)]
+            candidates = [(entry, entry.name, entry.parent if entry.parent != directory else None)
+                          for directory, _, _ in candidates for entry in _agent_entries(directory)]
         else:
-            candidates = [(found[0], name) for directory, name in candidates
+            candidates = [(found[0], name, lane) for directory, name, lane in candidates
                           if (found := _entries(directory, part)) and found[0].is_dir()]
-    return sorted((name, home) for home, name in candidates)
+    return sorted((name, home, lane) for home, name, lane in candidates)
+
+
+def _agent_entries(directory: Path) -> list[Path]:
+    """Walk direct agent folders and one level under each lane folder."""
+    found = []
+    for entry in _entries(directory):
+        if entry.name.startswith("+"):
+            found.extend(peer for peer in _entries(entry) if not peer.name.startswith(("+", "-")))
+        elif not entry.name.startswith("-"):
+            found.append(entry)
+    folded = {}
+    for entry in found:
+        previous = folded.setdefault(entry.name.casefold(), entry)
+        if previous != entry:
+            raise FleetConfigError(f"duplicate agent folders: {previous} and {entry}")
+    return found

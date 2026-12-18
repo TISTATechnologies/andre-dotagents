@@ -1,4 +1,7 @@
-"""Herdr safe-send validation checks."""
+"""The safe-send checks: target resolution, agent state, and the empty-input proof from the visible screen.
+
+references/safe-send.md, Checks and Send Tiers, describes what each check refuses.
+"""
 
 from __future__ import annotations
 
@@ -9,16 +12,19 @@ import re
 from pathlib import Path
 from typing import Any
 
+from . import fleet_config
 from .errors import SendError
 from .exit_codes import (
     EXIT_BLOCKED,
     EXIT_BUSY,
     EXIT_HERDR_ERROR,
+    EXIT_INVALID_INPUT,
     EXIT_NOT_IN_HERDR,
     EXIT_TARGET_ERROR,
     EXIT_WORKING_REFUSED,
 )
 from .runner import HerdrError, HerdrRunner
+from .address import local_fleet, qualify
 
 _PROFILES_PATH = Path(__file__).parent.parent.parent / "assets" / "tui-profiles.json"
 
@@ -41,11 +47,15 @@ def list_agents(runner: HerdrRunner) -> list[dict[str, Any]]:
 def _build_agent_list(agents: list[dict[str, Any]]) -> list[tuple[str, str, str]]:
     """Build list of (pane_id, name, kind) tuples from agent data."""
     result = []
+    named = {}
     for agent in agents:
         pane_id = agent.get("pane_id")
         if not pane_id:
             continue
         name = agent.get("name") or ""
+        previous = named.setdefault(name.casefold(), name)
+        if previous != name:
+            raise SendError(EXIT_INVALID_INPUT, f"agent names differ only in case: {previous} and {name}")
         # herdr reports the TUI in "agent"; agent_session.kind is the session id type ("id").
         agent_session = agent.get("agent_session") or {}
         kind = agent.get("agent") or agent_session.get("agent") or ""
@@ -61,7 +71,7 @@ def _find_matching_agents(
     return [
         (pane_id, name, kind)
         for pane_id, name, kind in agent_list
-        if pane_id == target or (name and name == target)
+        if pane_id == target or (name and name.casefold() == target.casefold())
     ]
 
 
@@ -82,19 +92,49 @@ def _validate_resolved_target(
         )
 
 
+def _fleet_address(runner, target: str, own_pane: str | None, dry_run: bool = False) -> None:
+    """Refuse lane addresses before native delivery and prepare known peers' inboxes."""
+    if ":" in target:
+        return
+    try:
+        config = fleet_config.load(os.environ, Path.cwd())
+        if config.work_root is not None and config.entries:
+            name, separator, fleet = target.partition("@")
+            configured = local_fleet(runner, config, own_pane) if separator else None
+            if separator and (configured is None or configured.casefold() != fleet.casefold()):
+                return
+            name = config.message_agent(name)
+            config.ensure_inbox(name, dry_run=dry_run)
+    except fleet_config.FleetConfigError as error:
+        raise SendError(EXIT_INVALID_INPUT, str(error)) from error
+
+
+def _target_agents(runner, target: str, own_pane: str | None, dry_run: bool) -> tuple[str, list[dict]]:
+    """Reject bare lane names before Herdr I/O, but qualify remote fleets before local inbox checks."""
+    if "@" not in target:
+        _fleet_address(runner, target, own_pane, dry_run)
+        return target, list_agents(runner)
+    bare, agents = qualify(runner, target, list_agents(runner))
+    _fleet_address(runner, target, own_pane, dry_run)
+    return bare, agents
+
+
 def resolve_target(
     runner: HerdrRunner,
     target: str,
     expect_kind: str | None,
     own_pane: str | None,
+    *, dry_run: bool = False,
 ) -> tuple[str, str, str]:
     """Resolve target to pane ID, name, and agent kind."""
-    agents = list_agents(runner)
+    bare, agents = _target_agents(runner, target, own_pane, dry_run)
     if not agents:
+        if "@" in target:
+            raise SendError(EXIT_TARGET_ERROR, f"Target '{target}' not found", "target_missing")
         raise SendError(EXIT_TARGET_ERROR, "No agents found")
 
     agent_list = _build_agent_list(agents)
-    candidates = _find_matching_agents(agent_list, target)
+    candidates = _find_matching_agents(agent_list, bare)
 
     if not candidates:
         raise SendError(EXIT_TARGET_ERROR, f"Target '{target}' not found", "target_missing")
@@ -188,7 +228,7 @@ def load_profiles() -> dict[str, Any]:
 
 
 def load_tui_profile(agent_kind: str, tui_override: str | None) -> dict[str, Any]:
-    """Load TUI profile from assets."""
+    """Return the profile named by tui_override, else by agent_kind; refuse as no_profile when there is none."""
     profiles = load_profiles()
 
     tui_name = tui_override if tui_override else agent_kind
@@ -215,20 +255,10 @@ def read_visible_screen(runner: HerdrRunner, pane_id: str) -> list[str]:
 
 
 def find_input_frame(lines: list[str], frame_rule_regex: str) -> list[str]:
-    """Find input frame from last two rule lines."""
+    """Return the lines between the last two rule lines, the framed input box."""
     frame_rule = re.compile(frame_rule_regex)
     rule_indices = [i for i, line in enumerate(lines) if frame_rule.match(line)]
-
-    if len(rule_indices) < 2:
-        raise SendError(
-            EXIT_BUSY,
-            "No input frame found in visible screen (pane scrolled or unrecognized TUI); refusing send",
-            "no_input_frame",
-        )
-
-    last_frame_start = rule_indices[-2]
-    last_frame_end = rule_indices[-1]
-    input_lines = lines[last_frame_start + 1:last_frame_end]
+    input_lines = lines[rule_indices[-2] + 1:rule_indices[-1]] if len(rule_indices) >= 2 else []
 
     if not input_lines:
         raise SendError(
@@ -348,17 +378,6 @@ def check_lines_empty(lines: list[str], profile: dict[str, Any]) -> None:
         "Input box contains unsubmitted text; refusing send to avoid fusing with operator input",
         "typed_text",
     )
-
-
-def check_input_empty(
-    runner: HerdrRunner,
-    pane_id: str,
-    agent_kind: str,
-    tui_override: str | None,
-) -> None:
-    """Check input box is provably empty via visible screen parsing."""
-    profile = load_tui_profile(agent_kind, tui_override)
-    check_lines_empty(read_visible_screen(runner, pane_id), profile)
 
 
 # Visible signs that a pane is working, holding queued input, or showing a dialog. The raw tier

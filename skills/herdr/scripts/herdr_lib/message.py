@@ -9,8 +9,9 @@ from . import cli_tolerance
 from .errors import SendError
 from .exit_codes import EXIT_INVALID_INPUT, EXIT_USAGE_ERROR
 
-# The fleet-monitor daemon's reserved role and WAKE prefix identify its pings (spec: Fleet Monitor Daemon).
-FLEET_MONITOR_ROLE = "fleet-monitor"
+# The fleet-monitor daemon's reserved name and WAKE prefix identify its pings (spec: Fleet Monitor Daemon).
+FLEET_MONITOR_NAME = "fleet-monitor"
+# Kinds whose herdr agent prompt is verified to deliver a multi-line message as one bracketed paste.
 MULTI_LINE_KINDS = frozenset({"claude", "pi", "codex"})
 # A later line that could pose as a sender's header (spec: Safe-Send Integration).
 HEADER_LOOKALIKE = re.compile(r"\s*\[(agent|operator)", re.IGNORECASE)
@@ -23,13 +24,12 @@ class MessageError(SendError):
 
 
 def validate_message(text: str) -> str:
-    """Validate message text."""
+    """Return text stripped of surrounding whitespace; refuse empty text and non-printable characters."""
     stripped = text.strip()
 
     if not stripped:
-        if text and not stripped:
-            raise MessageError(EXIT_INVALID_INPUT, "Message is only newlines")
-        raise MessageError(EXIT_INVALID_INPUT, "Message text is empty")
+        reason = "Message is only whitespace" if text else "Message text is empty"
+        raise MessageError(EXIT_INVALID_INPUT, reason)
 
     for c in text:
         if not c.isprintable() and c not in " \t\n\r":
@@ -73,26 +73,32 @@ def _headerless(text: str) -> str:
 
 def format_message(
     text: str,
-    from_role: str | None,
+    from_name: str | None,
     own_pane: str | None,
     reply: bool,
     no_header: bool,
     *,
     external: bool = False,
+    role: str | None = None,
 ) -> str:
     """Format message with optional header; an external caller has no pane to name."""
     if no_header:
         return _headerless(text)
 
-    if external and from_role:
+    if external and from_name:
         origin = "ext"
-    elif from_role and own_pane:
+    elif from_name and own_pane:
         origin = own_pane
     else:
         raise MessageError(
             EXIT_INVALID_INPUT,
-            "--from-role and HERDR_PANE_ID are required unless --no-header is given"
+            "--from and HERDR_PANE_ID are required unless --no-header is given"
         )
 
+    if from_name.count("@") != 1 or not all(from_name.split("@")):
+        raise MessageError(EXIT_USAGE_ERROR, "header requires resolved NAME@FLEET; pass --from NAME@FLEET")
+    if role is not None and not role.isprintable():
+        raise MessageError(EXIT_USAGE_ERROR, "configured role must be printable on one header line")
     reply_str = ", reply wanted" if reply else ""
-    return f"[agent {from_role}@{origin}, not operator{reply_str}] {text}"
+    job = f" ({role})" if role else ""
+    return f"[agent {from_name}{job}@{origin}, not operator{reply_str}] {text}"

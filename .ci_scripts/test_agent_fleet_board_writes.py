@@ -14,12 +14,12 @@ yamlio = lib("yamlio")
 board = lib("board")
 
 DEGRADED = "degraded: board unparsable, using last good copy"
-KEY = "board-unparsable:lead"
+KEY = "board-unparsable:captain"
 
 
 class BoardEpisodeCase(DaemonCase):
     def board_path(self):
-        return self.root / "agent_files" / "_todos" / "todos.yaml"
+        return self.root / "agents" / "_data" / "todos.yaml"
 
     def corrupt(self) -> None:
         self.board_path().write_text("todos: [unclosed\n", encoding="utf-8")
@@ -54,7 +54,10 @@ class UnparsableBoardTests(BoardEpisodeCase):
         self.run_ticks(2)
         self.assertEqual(len(self.card_calls("close")), 1)
         self.assertEqual(notify_lines(self), [f"NOTIFY {KEY} sent", f"NOTIFY {KEY} sent"])
-        self.assertIn("parses again", self.notify.runs[-1][-1])
+        self.assertEqual(self.notify.runs[0][-2], "alpha: task board does not parse")
+        self.assertIn("Repair the board, or restore its last good copy.", self.notify.runs[0][-1])
+        self.assertEqual(self.notify.runs[-1][-2], "alpha: task board parses again")
+        self.assertIn("captain's task board parses again. No action is needed.", self.notify.runs[-1][-1])
 
     def test_without_a_good_copy_the_tick_is_a_skip_and_the_card_is_still_raised(self) -> None:
         self.corrupt()
@@ -114,8 +117,8 @@ class StateWriteTests(DaemonCase):
     def test_state_is_written_through_the_checked_writer_with_a_good_copy(self) -> None:
         self.run_ticks(2)
         state = self.state / "state.yaml"
-        self.assertIn("leads", yamlio.load_mapping(state))
-        self.assertIn("leads", yamlio.load_mapping(board.good_path(state)))
+        self.assertIn("captains", yamlio.load_mapping(state))
+        self.assertIn("captains", yamlio.load_mapping(board.good_path(state)))
         self.assertFalse(state.with_name("state.yaml.good").exists())
 
     def test_a_state_write_that_does_not_parse_back_keeps_the_old_state(self) -> None:

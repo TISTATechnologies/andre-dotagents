@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import platform
 import contextlib
+import platform
 import signal
 import sys
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TextIO
 
@@ -42,15 +42,22 @@ class Io:
     units: units.Runner = units.real_runner
 
 
+INPUT_EXAMPLE = """fleet: "alpha"
+command: "status"
+"""
+
+
 def build_daemon(fleet: str, io: Io, root: Path | None = None) -> Daemon:
     """Resolve every tool path once and build the daemon; a missing tool is configuration-fatal (R-FLEET-024)."""
+    io = replace(io, env={**io.env, "FLEET_MONITOR_FLEET": fleet})
     tools = agents_root(io.env, io.home, root)
     herdr_send = resolve_tool(tools, *HERDR_SEND)
     decision_log = resolve_tool(tools, *DECISION_LOG)
-    deps = Deps(herdr=Herdr(io.herdr_run), gate=sender.Gate(herdr_send, io.proc),
+    deps = Deps(herdr=Herdr(io.herdr_run), gate=sender.Gate(herdr_send, io.proc, fleet),
                 decisions=sender.DecisionLog(decision_log, io.proc, io.env), profiles=load_profiles(herdr_send),
                 now=io.now, sleep=io.sleep, env=io.env, stop=io.stop, notify_host=io.notify_host)
-    return Daemon(fleet, PolicyStore(config_dir(io.env, io.home, fleet)), state_dir(io.env, io.home, fleet), deps)
+    directory = config_dir(io.env, io.home, fleet, adopt=True)
+    return Daemon(fleet, PolicyStore(directory), state_dir(io.env, io.home, fleet), deps)
 
 
 def single_instance(directory: Path) -> contextlib.AbstractContextManager[None]:
@@ -84,8 +91,11 @@ def serve(daemon: Daemon, max_ticks: int | None) -> None:
 
 
 def build_parser() -> cli_tolerance.TolerantParser:
-    parser = cli_tolerance.TolerantParser(prog="fleet_monitor.py", description="Wake the fleet's leads when they "
-                                          "should act.", synonyms={**FLEET_SYNONYMS, "--agents-dir": "--agents-root"})
+    """Return the fleet-monitor command-line parser."""
+    parser = cli_tolerance.TolerantParser(
+        input_example=INPUT_EXAMPLE, prog="fleet_monitor.py", description="Wake the fleet's captains when they "
+                                          "should act.", synonyms={**FLEET_SYNONYMS, "--agents-dir": "--agents-root"},
+                                          checks_after_parse=True)
     parser.add_argument("command", nargs="?", choices=("status",),
                         help="status: print the daemon's heartbeat as YAML and exit 3 when it is stale")
     parser.add_argument("--fleet", help="Fleet name (default: $FLEET_MONITOR_FLEET)")
@@ -103,11 +113,12 @@ def main(argv: list[str], io: Io, max_ticks: int | None = None) -> int:
     args = cli_tolerance.parse(parser, argv)
     fatal_exit = 0 if args.launchd else ConfigFatal.exit_code
     default_fleet(parser, args, io.env, io.err, EXIT_ERROR if args.command == "status" else fatal_exit)
+    cli_tolerance.arguments_checked()
     try:
         fleet = require_fleet(args.fleet, io.env)
     except FleetError as error:
         print(f"Error: {error}", file=io.err)
-        return 1 if args.command == "status" else fatal_exit
+        return EXIT_ERROR if args.command == "status" else fatal_exit
     if args.command == "status":
         return print_status(fleet, io)
     try:
@@ -117,7 +128,7 @@ def main(argv: list[str], io: Io, max_ticks: int | None = None) -> int:
         return fatal_exit if error.exit_code == ConfigFatal.exit_code else error.exit_code
     except OSError as error:
         print(f"Error: {error}", file=io.err)
-        return 1
+        return EXIT_ERROR
     return 0
 
 
@@ -130,6 +141,6 @@ def print_status(fleet: str, io: Io) -> int:
                                      daemon_check=units.daemon_check_note(io.system, daemon_unit))
     except FleetError as error:
         print(f"Error: {error}", file=io.err)
-        return 1
+        return EXIT_ERROR
     io.out.write(dump_yaml(report))
     return code

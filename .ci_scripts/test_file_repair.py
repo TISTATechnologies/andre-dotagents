@@ -74,7 +74,7 @@ class DriftTests(HelperCase):
                  "read created 2026-12-11 10:00 as 2026-12-11T10:00:00Z"),
                 ("tags: [a, b]\n", {"tags": ["a", "b"]}, "rewrote the inline collection at line 1 in block style"),
                 ("n: 1\nstatus: open\nn: 1\n", {"n": 1, "status": "open"}, "dropped the repeated key n at line 3"),
-                ("﻿n: 1\n", {"n": 1}, "dropped the byte order mark"),
+                ("\ufeffn: 1\n", {"n": 1}, "dropped the byte order mark"),
                 ("n: 1\r\nstatus: open\r\n", {"n": 1, "status": "open"}, "read CRLF line ends as LF")):
             with self.subTest(what=what):
                 data, err = self.repair(text)
@@ -82,7 +82,7 @@ class DriftTests(HelperCase):
                 self.assertEqual(yaml_lite.load(self.path), expected)
                 self.assertIn(f"Note: repaired {self.path}: {what}\n", err)
                 self.assertNotIn("\r", self.path.read_text(encoding="utf-8", newline=""))
-                self.assertNotIn("﻿", self.path.read_text(encoding="utf-8"))
+                self.assertNotIn("\ufeff", self.path.read_text(encoding="utf-8"))
 
     def test_a_clean_file_is_left_alone_with_no_copy_and_no_output(self) -> None:
         before = "status: open\ncreated: '2026-12-11T10:00:00Z'\n"
@@ -135,6 +135,15 @@ class AmbiguityTests(HelperCase):
         self.assert_refused("status: Open\n", "file.yaml:1: missing reference; edit that line",
                             kind(check=lambda _data: "missing reference"))
 
+    def test_a_file_that_is_not_utf8_names_the_line_and_is_left_unchanged(self) -> None:
+        original = b"status: open\nnote: caf\xe9\n"
+        with self.assertRaises(file_repair.RepairError) as caught:
+            self.repair(original)
+        self.assertEqual(str(caught.exception),
+                         f"{self.path}:2: the file is not UTF-8 text; rewrite that line in UTF-8")
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(self.copies(), [])
+
     def test_an_identical_line_in_a_sibling_mapping_does_not_mask_a_conflicting_duplicate(self) -> None:
         text = "tasks:\n- id: a\n  title: x\n- id: b\n  title: y\n  title: x\n"
         self.assert_refused(text, "file.yaml:6: duplicate key 'title' at lines 5 and 6 differ",
@@ -183,7 +192,7 @@ class CopyTests(HelperCase):
 
 
 class DecisionLogKindTests(LogTestCase):
-    def test_a_read_only_command_repairs_case_timestamp_and_last_ruling(self) -> None:
+    def test_a_read_only_command_normalises_its_view_without_rewriting(self) -> None:
         text = VALID.replace("status: open", "status: Open").replace("last_ruling: 1", "last_ruling: 0")
         text = text.replace("created: '2026-12-11T10:00:00Z'\n  last_ruling",
                             "created: 2026-12-11 05:00-05:00\n  last_ruling")
@@ -193,9 +202,18 @@ class DecisionLogKindTests(LogTestCase):
         self.assertIn("read open[0].status Open as open", err)
         self.assertIn("set meta.last_ruling to 1", err)
         self.assertIn("read meta.created 2026-12-11 05:00-05:00 as 2026-12-11T10:00:00Z", err)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), text)
+        data = self.data()
+        self.assertEqual((data["meta"]["last_ruling"], data["open"][0]["status"]), (0, "Open"))
+        self.assertIn("would repair", self.run_cli("list")[2])
+
+    def test_an_explicit_log_mutation_still_repairs_the_original(self) -> None:
+        text = VALID.replace("status: open", "status: Open").replace("last_ruling: 1", "last_ruling: 0")
+        self.path.write_text(text, encoding="utf-8")
+        self.add("A further choice?")
         data = self.data()
         self.assertEqual((data["meta"]["last_ruling"], data["open"][0]["status"]), (1, "open"))
-        self.assertEqual(self.run_cli("list")[2], "")
+        self.assertNotEqual(self.path.read_text(encoding="utf-8"), text)
 
     def test_a_reference_to_a_missing_card_is_refused(self) -> None:
         self.path.write_text(VALID.replace("    key: k\n", "    key: k\n    follows: Q\n", 1).replace(
@@ -208,9 +226,9 @@ class DecisionLogKindTests(LogTestCase):
 
 class FleetKindTests(HelperCase):
     def test_the_watch_list_collapses_a_repeated_agent(self) -> None:
-        data, err = self.repair("lead:\n  - a\n  - b\n  - a\n", repair_kinds.WATCH)
-        self.assertEqual(data, {"lead": ["a", "b"]})
-        self.assertIn("collapsed a repeated agent under lead lead", err)
+        data, err = self.repair("captain:\n  - a\n  - b\n  - a\n", repair_kinds.WATCH)
+        self.assertEqual(data, {"captain": ["a", "b"]})
+        self.assertIn("collapsed a repeated agent under captain captain", err)
 
     def test_the_event_log_requotes_plain_and_single_quoted_items(self) -> None:
         data, err = self.repair("- \"2026 a\"\n- 2026 b\n- '2026 c'\n", repair_kinds.EVENTS)
@@ -230,7 +248,7 @@ class FleetKindTests(HelperCase):
         policy = lib("policy")
         store = policy.PolicyStore(self.dir)
         env = {"HOME": str(self.dir)}
-        store.edit(lambda data: data["leads"].append(policy.new_lead("work_area", str(self.dir), env)))
+        store.edit(lambda data: data["captains"].append(policy.new_captain("work_area", str(self.dir), env)))
         store.update("tick_seconds", 300, env)
         store.update("prompting.cooldown_seconds", 100, env)
         err = io.StringIO()

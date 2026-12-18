@@ -4,8 +4,8 @@ The event source is herdr's socket API event subscription (R-FLEET-032): pane an
 drive a diff of `herdr agent list`, closed and exited panes are reported GONE with that reason, and a full diff every
 reconcile interval catches anything the stream missed; a seat only the listing lost is GONE after hang_watch.miss_ticks
 consecutive listings without it. When the stream drops, the watcher polls the listing and retries
-the subscription with backoff. Each NEW named seat in a lead's worker workspace is added to that lead's watch list,
-and each GONE seat is removed from whichever lead lists it; both go to the event log.
+the subscription with backoff. Each NEW named seat in a captain's worker workspace is added to its watch list,
+and each GONE seat is removed from whichever captain lists it; both go to the event log.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TextIO
 
-from . import cli_tolerance, eventlog, herdr_events
+from . import cli_tolerance, eventlog, herdr_events, lifetimes
 from .degraded import DegradedStates
 from .errors import EXIT_ERROR, FleetError, InstanceHeld
 from .herdr import Herdr, HerdrUnavailable, Runner, Seat, seats
@@ -26,7 +26,8 @@ from .lockfile import single_instance
 from .names import FLEET_SYNONYMS, default_fleet, is_safe_name, require_fleet
 from .paths import config_dir, state_dir
 from .policy import PolicyStore, backups_keep, miss_ticks
-from .watchlist import WatchEdit, edit_watch, load_watch
+from .watchlist import WatchEdit, edit_watch, entries_for, entry_key, load_watch
+from .workroot import config_for
 
 
 @dataclass
@@ -45,7 +46,7 @@ class Io:
 
 @dataclass(frozen=True)
 class Timing:
-    """The lease and the intervals, in seconds except the lease."""
+    """The lease, in minutes, and the intervals, in seconds."""
 
     lease_minutes: int = 30
     poll_seconds: int = 10
@@ -55,8 +56,6 @@ class Timing:
 
 # The event stream signals its own error; HerdrUnavailable also covers a subscriber that wraps the herdr CLI.
 STREAM_DOWN = (HerdrUnavailable, herdr_events.EventStreamError)
-
-
 COMPONENT = "seat-watch"
 INSTANCE_LOCK = "seat-watch"
 LISTING_DOWN = "herdr listing unavailable"
@@ -68,14 +67,15 @@ class Watcher:
 
     def __init__(self, fleet: str, io: Io) -> None:
         self.io = io
-        self.store = PolicyStore(config_dir(io.env, io.home, fleet))
+        self.store = PolicyStore(config_dir(io.env, io.home, fleet, adopt=True))
         self.policy = self.store.load_valid()
         self.log_path = state_dir(io.env, io.home, fleet) / eventlog.EVENT_LOG
         self.herdr = Herdr(io.herdr_run)
-        self.by_workspace = {lead["worker_workspace_id"]: lead["name"] for lead in self.policy["leads"]}
-        reserved = [lead["name"] for lead in self.policy["leads"]]
-        if "coordinator" in self.policy:
-            reserved.append(self.policy["coordinator"]["name"])
+        self.by_workspace = {captain["worker_workspace_id"]: captain["name"] for captain in self.policy["captains"]}
+        reserved = [captain["name"] for captain in self.policy["captains"]]
+        for role in ("quartermaster", "admiral"):
+            if role in self.policy:
+                reserved.append(self.policy[role]["name"])
         self.reserved = frozenset(reserved)
         self.known: dict[str, Seat] | None = None
         self.released: set[str] = set()
@@ -86,39 +86,59 @@ class Watcher:
     def live(self) -> dict[str, Seat]:
         """Return the watchable named seats by name."""
         listing = seats(self.herdr.agents(), load_kinds(None))
-        return {seat.name: seat for seat in listing if is_safe_name(seat.name) and seat.name not in self.reserved}
+        reserved = {name.casefold() for name in self.reserved}
+        current = {}
+        configured = {}
+        for lead in self.policy["captains"]:
+            work = Path(lead["work_area"])
+            configured.update(config_for(self.io.env, work, work_root=work).entries)
+        names = {}
+        for seat in listing:
+            if lifetimes.ephemeral_seat(configured, seat.name, seat.kind):
+                continue
+            if not is_safe_name(seat.name.lower()):
+                continue
+            previous = names.setdefault(seat.name.casefold(), seat.name)
+            if previous != seat.name:
+                raise FleetError(f"agent names differ only in case: {previous} and {seat.name}")
+            if seat.name.casefold() not in reserved:
+                current[seat.name] = seat
+        return current
 
     def _event(self, text: str) -> None:
         line = eventlog.append(self.log_path, text, self.io.now(), eventlog.limits(self.policy))
         print(line[2:], file=self.io.out)
 
-    def _edit(self, action: str, lead: str, name: str) -> None:
-        edit = WatchEdit(action, lead, name, datetime.fromtimestamp(self.io.now()), backups_keep(self.policy))
+    def _edit(self, action: str, captain: str, name: str) -> None:
+        edit = WatchEdit(action, captain, name, datetime.fromtimestamp(self.io.now()), backups_keep(self.policy))
         edit_watch(self.store.hang_watch_path(self.policy), edit)
 
     def seat_new(self, seat: Seat) -> None:
-        """Add a new seat to the lead whose worker workspace holds it."""
-        lead = self.by_workspace.get(seat.workspace)
-        if lead is None:
-            self._event(f"seat-new {seat.name} in {seat.workspace}: no lead has this worker workspace; not watched")
+        """Add a new seat to the captain whose worker workspace holds it."""
+        captain = self.by_workspace.get(seat.workspace)
+        if captain is None:
+            self._event(f"seat-new {seat.name} in {seat.workspace}: no captain has this worker workspace; not watched")
             return
-        self._edit("add", lead, seat.name)
-        self._event(f"seat-new {seat.name} in {seat.workspace}: watch add under {lead}")
+        self._edit("add", captain, seat.name)
+        self._event(f"seat-new {seat.name} in {seat.workspace}: watch add under {captain}")
 
     def seat_gone(self, name: str, reason: str = "") -> None:
-        """Remove a gone seat from every lead that lists it; reason names the event that said so."""
-        leads = [lead for lead, names in load_watch(self.store.hang_watch_path(self.policy)).items() if name in names]
-        for lead in leads:
-            self._edit("remove", lead, name)
+        """Remove a gone seat from every captain that lists it; reason names the event that said so."""
+        watch = load_watch(self.store.hang_watch_path(self.policy))
+        captains = [captain for captain, names in watch.items()
+                    if entry_key(name) in {entry_key(value) for value in names}]
+        for captain in captains:
+            self._edit("remove", captain, name)
         suffix = f"; reason {reason}" if reason else ""
-        self._event(f"seat-gone {name}: watch remove under {', '.join(leads) or 'no lead'}{suffix}")
+        self._event(f"seat-gone {name}: watch remove under {', '.join(captains) or 'no captain'}{suffix}")
 
     def reconcile(self, live: dict[str, Seat]) -> None:
-        """Add every live seat in a worker workspace that its lead does not watch yet."""
+        """Add every live seat in a worker workspace that its captain does not watch yet."""
         watch = load_watch(self.store.hang_watch_path(self.policy))
         for seat in live.values():
-            lead = self.by_workspace.get(seat.workspace)
-            if lead is not None and seat.name not in watch.get(lead, []):
+            captain = self.by_workspace.get(seat.workspace)
+            if captain is not None and entry_key(seat.name) not in {
+                    entry_key(name) for name in entries_for(watch, captain)}:
                 self.seat_new(seat)
 
     def _listing(self) -> dict[str, Seat] | None:
@@ -147,7 +167,8 @@ class Watcher:
             self.known = current
             self.reconcile(current)
             return
-        for name in sorted(current.keys() - self.known.keys()):
+        known = {name.casefold() for name in self.known}
+        for name in sorted(name for name in current if name.casefold() not in known):
             self.seat_new(current[name])
         missing = self._count_misses(current)
         gone = sorted(name for name in missing if self.misses[name] >= miss_ticks(self.policy))
@@ -158,14 +179,17 @@ class Watcher:
 
     def _count_misses(self, current: dict[str, Seat]) -> list[str]:
         """Count one more consecutive miss for each known seat the listing lacks; reset the listed ones."""
-        for name in current:
-            self.misses.pop(name, None)
-        missing = sorted(self.known.keys() - current.keys())
+        live = {name.casefold() for name in current}
+        for name in list(self.misses):
+            if name.casefold() in live:
+                self.misses.pop(name, None)
+        missing = sorted(name for name in self.known if name.casefold() not in live)
         for name in missing:
             self.misses[name] = self.misses.get(name, 0) + 1
         return missing
 
     def _gone_where(self, reason: str, match: Callable[[Seat], bool]) -> None:
+        """Report every known seat that match selects as GONE for reason, and forget it."""
         if self.known is None:
             return
         for name in sorted(name for name, seat in self.known.items() if match(seat)):
@@ -186,7 +210,7 @@ class Watcher:
             return
         self.released.discard(pane)
         if kind in ("pane_closed", "pane_exited"):
-            self._gone_where(kind.removeprefix("pane_"), lambda seat: seat.pane == data.get("pane_id"))
+            self._gone_where(kind.removeprefix("pane_"), lambda seat: seat.pane == pane)
         elif kind == "workspace_closed":
             self._gone_where("closed", lambda seat: seat.workspace == data.get("workspace_id"))
         else:
@@ -212,6 +236,7 @@ class Watcher:
         return True
 
     def _poll(self, until: float, poll_seconds: int) -> None:
+        """Diff the listing every poll_seconds until the until time."""
         while self.io.now() < until:
             self.io.sleep(min(poll_seconds, until - self.io.now()))
             self.diff()
@@ -244,7 +269,14 @@ class Watcher:
                 stream.close()
 
 
+INPUT_EXAMPLE = """fleet: "alpha"
+lease-minutes: 30
+poll-seconds: 5
+"""
+
+
 def _positive(text: str) -> int:
+    """Parse an interval or lease value, which must be 1 or more."""
     value = int(text)
     if value < 1:
         raise argparse.ArgumentTypeError("must be 1 or more")
@@ -258,20 +290,26 @@ def held(fleet: str) -> Callable[[str], InstanceHeld]:
 
 
 def main(argv: list[str], io: Io) -> int:
-    """Run one lease as the fleet's one watcher; a bad policy is exit 1, a running watcher is exit 3, and a
-    herdr outage is ridden out."""
-    parser = cli_tolerance.TolerantParser(prog="seat_watch.py", description="Follow herdr seat changes for a lease.",
-                                          synonyms=FLEET_SYNONYMS)
+    """Run one lease as the fleet's one watcher.
+
+    A bad policy is exit 1 and a running watcher is exit 3; a herdr outage is ridden out.
+    """
+    defaults = Timing()
+    parser = cli_tolerance.TolerantParser(
+        input_example=INPUT_EXAMPLE, prog="seat_watch.py", description="Follow herdr seat changes for a lease.",
+                                          synonyms=FLEET_SYNONYMS, checks_after_parse=True)
     parser.add_argument("--fleet", help="Fleet name (default: $FLEET_MONITOR_FLEET)")
-    parser.add_argument("--lease-minutes", type=_positive, default=30)
-    parser.add_argument("--poll-seconds", type=_positive, default=10,
-                        help="Listing interval while the event stream is down (default: 10)")
-    parser.add_argument("--reconcile-seconds", type=_positive, default=60,
-                        help="Full listing diff interval while subscribed (default: 60)")
-    parser.add_argument("--retry-max-seconds", type=_positive, default=300,
-                        help="Longest wait between subscription retries (default: 300)")
+    parser.add_argument("--lease-minutes", type=_positive, default=defaults.lease_minutes,
+                        help=f"How long this run watches (default: {defaults.lease_minutes})")
+    parser.add_argument("--poll-seconds", type=_positive, default=defaults.poll_seconds,
+                        help=f"Listing interval while the event stream is down (default: {defaults.poll_seconds})")
+    parser.add_argument("--reconcile-seconds", type=_positive, default=defaults.reconcile_seconds,
+                        help=f"Full listing diff interval while subscribed (default: {defaults.reconcile_seconds})")
+    parser.add_argument("--retry-max-seconds", type=_positive, default=defaults.retry_max_seconds,
+                        help=f"Longest wait between subscription retries (default: {defaults.retry_max_seconds})")
     args = cli_tolerance.parse(parser, argv)
     default_fleet(parser, args, io.env, io.err, EXIT_ERROR)
+    cli_tolerance.arguments_checked()
     timing = Timing(args.lease_minutes, args.poll_seconds, args.reconcile_seconds, args.retry_max_seconds)
     try:
         fleet = require_fleet(args.fleet, io.env)

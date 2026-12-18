@@ -76,6 +76,11 @@ class FakeRunner:
             raise runner.HerdrError(error)
 
 
+def check_screen(screen: str, kind: str) -> None:
+    """Run the empty-input check of kind's profile on one visible screen, as a send's check does."""
+    checks.check_lines_empty(screen.splitlines(), checks.load_tui_profile(kind, None))
+
+
 EMPTY_SCREEN = "─" * 30 + "\n> \n" + "─" * 30 + "\n"
 TYPED_SCREEN = "─" * 30 + "\n> half-typed draft\n" + "─" * 30 + "\n"
 
@@ -106,6 +111,8 @@ class FakeHerdr:
     def run(self, argv: list[str]) -> dict[str, Any]:
         """Answer agent list and agent get."""
         self.calls.append(argv)
+        if argv[:2] == ["workspace", "list"]:
+            return {"result": {"workspaces": getattr(self, "workspaces", [{"id": "w1", "name": "Test"}])}}
         if argv[:2] == ["agent", "list"]:
             return {"result": {"agents": self.agents}}
         if argv[:2] == ["agent", "get"]:

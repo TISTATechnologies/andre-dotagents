@@ -5,13 +5,13 @@ description: Keep a YAML log of lettered decisions an operator owes, open questi
 
 # Decision Log
 
-Use this skill to ask an operator for a decision as a lettered card, to record open questions (in grill-me sessions or otherwise) and unfixed review findings, and to record, check, and archive the answers.
+Use this skill to ask an operator for a decision as a lettered card, to record open questions, grill-me questions included, and unfixed review findings, and to record, check, and archive the answers.
 Work items belong in `task-management`.
 
 Point the CLI at the file with `--file PATH` or `$DECISION_LOG_FILE`.
-Without either, it uses the fleet log `{root}/lead/decisions.yaml` (by default `agent_files/lead/decisions.yaml`) under the work root, else `$XDG_DATA_HOME/decision-log/decisions.yaml` (default `~/.local/share`).
-The work root is `$AGENT_WORK_ROOT`, else the first directory above the working directory holding `fleet-config.yaml` or `agent_files/fleet-config.yaml`, else the nearest one holding the root directory.
-`root` comes from `fleet-config.yaml`, found by `--config`, then `$AGENT_FLEET_CONFIG`, then the project file, then `${XDG_CONFIG_HOME:-~/.config}/agent-fleet/fleet-config.yaml`, then the default `agent_files`.
+Without either, it uses the fleet log `{root}/_data/decisions.yaml` (by default `agents/_data/decisions.yaml`) under the work root, else `$XDG_DATA_HOME/decision-log/decisions.yaml` (default `~/.local/share`).
+Use `$AGENT_WORK_ROOT` as the work root, else the first directory upward holding `agents/`; select configuration from `--config`, `$AGENT_FLEET_CONFIG`, the user-wide file, the tracked `agents/` file, then defaults, with the selected file winning whole.
+Use the selected `root`, defaulting to `agents`.
 In a fleet, always pass `--fleet` or set `DECISION_LOG_FLEET=1`, so a missing work root fails instead of writing to the per-user log.
 Every command prints the resolved `file` and the `log` id; cite cards as `<log-id>:<letter>` and rulings as `<log-id>:<number>`.
 Change the log only with `decision_log.py`; never edit its YAML file directly or with any other tool, such as an editor, `sed`, `yq`, or an ad-hoc script.
@@ -51,7 +51,7 @@ The tool assigns the card's letter, and letters are never reused.
 - Before asking again, run `list --status answered --search TEXT` for a recorded ruling.
 - Run `check LETTER` to confirm a cited blocker: exit 0 means open, 3 means resolved (the blocker is stale), and 4 means no such card.
   Exit 1 is an error to report; never read it as "no blocker".
-- Run `list --status answered --since WHEN` for recent answers, including archived cards; combine `--since` and `--until` with other filters using timestamps, UTC dates, or durations ago such as `24h`, and read `changed_at` for the matched date.
+- Run `list --status answered --since WHEN` for recent answers, archived cards included; `--since` and `--until` take a timestamp, a UTC date, or a duration ago such as `24h`, combine with other filters, and match each card's `changed_at`.
 - Run `list` for open cards and `list --overdue` for cards whose silent default now applies.
 - Record an answer with `answer LETTER --evidence QUOTE` and `--option OPTION` and/or `--note TEXT`, plus `--by NAME` and `--record REF` for an external record; the output gives the ruling number.
 - `--option` takes a letter or the option text.
@@ -65,5 +65,6 @@ The tool assigns the card's letter, and letters are never reused.
 - After an answer lands, re-check everything the card blocks, then run `archive` to move resolved cards to the answered section.
 - Run `show LETTER`, `show <log-id>:<number>`, or `show --ruling N` for a whole card, and `COMMAND --help` for every option.
 - Switches work before or after the command name, a few synonyms are accepted (`--choice` for `--option`, `--why` for `--reason`), letters are case-insensitive, and a usage error prints a corrected example.
+- For several operations at once, pass `--input FILE` or pipe a YAML or JSON document; `--help` shows the format and an example.
 
 See `assets/decision-log-schema.json` for the file's JSON Schema.

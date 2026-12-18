@@ -1,0 +1,68 @@
+"""Live agent checks and registration (docs/specs/fleet-config.md, Agent Tool and Detected Agents)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from . import agent_live, detected_agents, fleet_config, herdr, kinds
+from .agent_target import Api
+from .errors import FleetError
+from .herdr import Seat
+
+CHECK_DIFFERS = 3
+
+
+def run(io, fleet: str, api: Api) -> int:
+    fleet_config.load(io.env, io.cwd, notes=io.err)
+    config, _path, document = api.loaded(io)
+    entries = api.entries(document)
+    merged = kinds.load_kinds(config.kinds)
+    client = herdr.Herdr(io.herdr_run or herdr.subprocess_runner)
+    raw = client.agents()
+    config = detected_agents.sync(config, raw, env=io.env, fleet=fleet, herdr=client, notes=io.err)
+    found = agent_live.seats(io, merged, reported=raw)
+    if config.entries != entries:
+        entries = config.entries
+    config.ensure_agents(io.err)
+    problems = api.problems(config, entries, io, fleet)
+    problems.extend(config.lane_problems())
+    if problems:
+        raise FleetError("; ".join(problems))
+    rows = _differences(config, entries, found)
+    api.emit(io, {"differences": rows})
+    faults = {"unlisted", "wrong_kind", "wrong_home"}
+    return CHECK_DIFFERS if any(row["result"] in faults for row in rows) else 0
+
+
+def _differences(config, entries: dict, found: list[Seat]) -> list[dict]:
+    rows: list[dict] = []
+    seen: set[str] = set()
+    by_name = {seat.name.casefold(): seat for seat in found}
+    known = {name.casefold() for name in entries}
+    for name, entry in entries.items():
+        seat = by_name.get(name.casefold())
+        kind = str(entry.get("kind", ""))
+        if seat is None:
+            rows.append(_difference(name, "not_running", kind))
+            continue
+        seen.add(seat.pane)
+        if seat.kind.casefold() != kind.casefold():
+            rows.append(_difference(name, "wrong_kind", kind))
+        if not seat.cwd or Path(seat.cwd).resolve() != config.home(name).resolve():
+            rows.append(_difference(name, "wrong_home", kind))
+    for seat in found:
+        if seat.pane in seen or not seat.name or seat.name.casefold() in known:
+            continue
+        inferred = config.infer_agent(Path(seat.cwd)) if seat.cwd else None
+        if not inferred:
+            continue
+        label = seat.name if inferred.casefold() in known else inferred
+        rows.append(_difference(label, "unlisted", seat.kind))
+    return rows
+
+
+def _difference(name: str, result: str, kind: str) -> dict:
+    command = {"not_running": f"agent launch {name}", "wrong_kind": f"agent relaunch {name}",
+               "wrong_home": f"agent relaunch {name}",
+               "unlisted": f"entry add {name} --purpose TEXT --kind {kind}"}[result]
+    return {"name": name, "result": result, "command": command, "model": "unverified", "effort": "unverified"}

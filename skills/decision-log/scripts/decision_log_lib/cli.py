@@ -25,6 +25,18 @@ _ANSWER_SYNONYMS = {"--choice": "--option", "--chosen": "--option", "--quote": "
                     "--where": "--evidence-where", "--when": "--evidence-when", "--comment": "--note",
                     "--answered-by": "--by", "--ref": "--record"}
 _UTC_FORM = "YYYY-MM-DDTHH:MM:SSZ"
+_READ_ONLY = ("list", "show", "check", "export")
+
+
+INPUT_EXAMPLE = """add:
+  question: "Which build should ship?"
+  option:
+    - "Stable build"
+    - "Latest build"
+  recommend: "A"
+  reason: "The stable build passed the checks."
+  default: "Wait for the operator."
+"""
 
 
 def _free_text(switch: str) -> Callable[[str], str]:
@@ -38,13 +50,15 @@ def build_parser() -> TolerantParser:
     common.add_argument("--file", type=Path, help="Decision log path (default: see SKILL.md)")
     common.add_argument("--config", help="Fleet configuration file (default: $AGENT_FLEET_CONFIG, else discovered)")
     common.add_argument("--fleet", action="store_true", help="Fail instead of using the per-user log outside a fleet")
-    parser = TolerantParser(prog="decision_log.py", description="Keep a YAML log of lettered operator decisions.",
-                            synonyms={"--path": "--file", "--log-file": "--file"})
+    parser = TolerantParser(
+        input_example=INPUT_EXAMPLE, prog="decision_log.py",
+        description="Keep a YAML log of lettered operator decisions.",
+        synonyms={"--path": "--file", "--log-file": "--file"}, checks_after_parse=True)
     sub = parser.add_subparsers(dest="command", required=True)
 
     init = sub.add_parser("init", parents=[common], help="Create the decision log")
     init.add_argument("--title")
-    init.add_argument("--log-id", help="The log's identifier (default: the fleet or folder name, or coordinator)")
+    init.add_argument("--log-id", help="The log's identifier (default: the fleet or folder name, or quartermaster)")
 
     add = sub.add_parser("add", parents=[common], help="Open a decision or question card",
                          synonyms={**_CHOICE_SYNONYMS, "--asker": "--requester"})
@@ -67,7 +81,7 @@ def build_parser() -> TolerantParser:
                          help="Default: open, or every status with --ruling, --session, or --key")
     listing.add_argument("--overdue", action="store_true", help="Only open cards past their deadline")
     listing.add_argument("--key")
-    listing.add_argument("--search", help="Case-insensitive text in question, options, key, or answer note")
+    listing.add_argument("--search", help="Case-insensitive text in question, context, options, key, or answer note")
     listing.add_argument("--ruling", help="A ruling number or <log-id>:<number>")
     listing.add_argument("--type", choices=cards.TYPES)
     listing.add_argument("--session", help="Only this session's cards, in ask order")
@@ -126,6 +140,7 @@ def build_parser() -> TolerantParser:
 
 
 def _add_choice_flags(parser: TolerantParser) -> None:
+    """Add the option, recommendation, and silent-default flags that add and promote share."""
     parser.add_argument("--option", action="append", default=[], help="A choice; repeat for each, at least twice")
     parser.add_argument("--recommend", help="The recommended option's letter or text, such as A")
     parser.add_argument("--reason", type=_free_text("--reason"), help="One sentence on why")
@@ -152,6 +167,14 @@ class Run:
     def emit(self, data: dict[str, Any], body: dict[str, Any]) -> None:
         """Print body after the resolved file path and the log id."""
         print(yaml_lite.dumps({"file": str(self.path.resolve()), "log": data["meta"]["id"], **body}), end="")
+
+    def read(self) -> dict[str, Any]:
+        """Load the normalised read-only view, keeping the source file unchanged."""
+        if not self.path.is_file():
+            return store.load(self.path)
+        data = file_repair.load_repaired(self.path, repair.KIND, "decision_log", sys.stderr, dry_run=True)
+        store.validate(data)
+        return data
 
     def mutate(self, change: Callable[[dict[str, Any]], dict[str, Any]]) -> None:
         """Load the log under the lock, apply change, write it, and print change's result."""
@@ -223,7 +246,7 @@ def _ruling_number(data: dict[str, Any], text: str | None) -> int | None:
 
 def _list(run: Run) -> int:
     args = run.args
-    data = store.load(run.path)
+    data = run.read()
     filters = {"statuses": args.status, "overdue": args.overdue, "key": args.key,
                "search": args.search, "ruling": _ruling_number(data, args.ruling), "type": args.type,
                "session": args.session, "since": args.since, "until": args.until}
@@ -232,7 +255,7 @@ def _list(run: Run) -> int:
 
 
 def _show(run: Run) -> int:
-    data = store.load(run.path)
+    data = run.read()
     if run.args.ruling is not None:
         section, card = cards.find_ruling(data, _ruling_number(data, run.args.ruling))
     else:
@@ -286,14 +309,14 @@ def _archive(run: Run) -> int:
 
 
 def _check(run: Run) -> int:
-    data = store.load(run.path)
+    data = run.read()
     report, code = cards.check_card(data, cards.cited_letter(data, run.args.letter))
     run.emit(data, report)
     return code
 
 
 def _export(run: Run) -> int:
-    print(export.export_session(store.load(run.path), run.args.session), end="")
+    print(export.export_session(run.read(), run.args.session), end="")
     return 0
 
 
@@ -332,6 +355,7 @@ def _default_evidence(parser: TolerantParser, args: argparse.Namespace, now: dat
 
 
 def _list_bounds(parser: TolerantParser, args: argparse.Namespace, now: datetime) -> None:
+    """Replace --since and --until with UTC timestamps, or report a usage error (exit 1)."""
     for name in ("since", "until"):
         value = getattr(args, name)
         if value is not None:
@@ -369,11 +393,12 @@ def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
     args = cli_tolerance.parse(parser, argv)
     now = now or datetime.now(timezone.utc)
     _check_arguments(parser, args, now)
+    cli_tolerance.arguments_checked()
     context = Context(os.environ, Path.cwd(), strict=args.fleet or bool(os.environ.get("DECISION_LOG_FLEET")),
                       config_file=args.config)
     try:
         run = Run(args, context.log_path(args.file), context, now)
-        if args.command != "init" and run.path.is_file():
+        if args.command != "init" and args.command not in _READ_ONLY and run.path.is_file():
             file_repair.load_repaired(run.path, repair.KIND, "decision_log", sys.stderr)
         return _HANDLERS[args.command](run)
     except file_repair.RepairError as e:

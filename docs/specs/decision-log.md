@@ -18,15 +18,15 @@ The decision log is one YAML file.
 
 - `--file PATH` names the file.
 - Without `--file`, the environment variable `DECISION_LOG_FILE` names it.
-- Without either, inside a fleet work root, the file is the fleet's shared log, `{root}/lead/decisions.yaml` under the work root, where `root` comes from the [fleet configuration](fleet-config.md) and defaults to `agent_files`.
+- Without either, inside a fleet work root, the file is the fleet's shared log, `{root}/_data/decisions.yaml` under the work root, where `root` comes from the [fleet configuration](fleet-config.md) and defaults to `agents`.
 - Outside a fleet, the file is the per-user log `decision-log/decisions.yaml` under `$XDG_DATA_HOME`, which falls back to `~/.local/share` when the variable is unset or empty, as the XDG Base Directory specification defines.
-  The fleet coordinator keeps its own cards and rulings in this per-user log, never in a fleet's work root.
+  The fleet quartermaster keeps its own cards and rulings in this per-user log, never in a fleet's work root.
 
 The fleet configuration is read through the shared reader of [Fleet Configuration and Agent File Layout](fleet-config.md#shared-reader), with the same `--config` flag, `AGENT_FLEET_CONFIG` variable, user-wide file, and precedence, so `root` may come from any of them.
 The work root is resolved as [kickoff resolves it](agent-fleet.md#kickoff-ritual):
 
-1. When `AGENT_WORK_ROOT` is set, it is the work root, and it must hold the configured root directory (`agent_files/` by default); otherwise a command that needs the work root fails rather than fall back, while one whose file `--file` or `DECISION_LOG_FILE` names reads it without checking.
-2. Otherwise the work root is the first directory at or above the current directory that holds `fleet-config.yaml` or `agent_files/fleet-config.yaml`, or when none does, the nearest one that holds the root directory.
+1. When `AGENT_WORK_ROOT` is set, it is the work root, and it must hold the configured root directory (`agents/` by default); otherwise a command that needs the work root fails rather than fall back, while one whose file `--file` or `DECISION_LOG_FILE` names reads it without checking.
+2. Otherwise the work root is the first directory at or above the current directory that the shared [fleet discovery](fleet-config.md#discovery-and-precedence) selects.
 3. Otherwise there is no work root, and the per-user log applies.
 
 Strict fleet mode refuses that last step.
@@ -51,7 +51,8 @@ A resolved card left in `open` is the signal that its staleness scan has not yet
 The `answered` section also holds withdrawn and superseded cards, since archiving takes every resolved card.
 
 Comments and layout in the file survive every write, because the tool reads and writes through `yaml_lite`.
-The file is changed only through the tool; a hand edit that breaks the schema makes every command fail until it is fixed.
+The file is changed only through mutating commands; an ambiguous hand edit that breaks the schema makes every command fail until it is fixed.
+The read commands `list`, `show`, `check`, and `export` use the shared helper's in-memory dry-run view and leave the source file unchanged.
 
 ### Log Identifiers
 
@@ -59,7 +60,7 @@ Each log has an identifier, set once at `init`, so cards and rulings can be cite
 
 - An identifier is lowercase ASCII letters, digits, `.`, `_`, and `-`, starting with a letter or digit.
 - `init --log-id ID` sets it.
-- Without `--log-id`, the per-user log takes `coordinator`.
+- Without `--log-id`, the per-user log takes `quartermaster`.
   Any other log takes the fleet name from `FLEET_MONITOR_FLEET` when set, otherwise the work root's folder name when a work root resolves, and otherwise the name of the folder holding the file.
   A derived name is lowercased, each run of characters outside the allowed set becomes `-`, and leading and trailing `-`, `.`, and `_` are stripped; an empty result is an error that asks for `--log-id`.
 - A card is cited as `<log-id>:<letter>`, such as `alpha:C`, and a ruling as `<log-id>:<number>`, such as `alpha:12`.
@@ -85,7 +86,7 @@ A card is a mapping with these keys, written in this order:
 - `recommendation`: a mapping with `option`, the `id` of the recommended choice, and `reason`, one sentence of reasoning.
 - `silent_default`: a mapping with `text`, what happens if no answer arrives, and an optional `deadline` timestamp after which that default applies.
 - `status`: one of `open`, `answered`, `withdrawn`, or `superseded`.
-- `requester`: optional; who opened the card, such as `lead` or `fleet-monitor`.
+- `requester`: optional; who opened the card, such as `captain` or `fleet-monitor`.
 - `blocks`: optional; a list of unique, non-empty identifiers of the work this card blocks, such as task-management task IDs.
 - `created`: the timestamp the card was added.
 - `answer`: present only when `status` is `answered`; see [Answers](#answers).
@@ -155,12 +156,11 @@ A ruling stands on the operator's own words, and the tool relies on the agent re
 
 The tool also records who recorded the answer, as audit information only; it gates nothing.
 `recorded_by.pane` is `HERDR_PANE_ID` when set, and otherwise `outside herdr`.
-`recorded_by.agent` is the agent's name when the current directory is inside an agent home, the directory part of the configured agents file template (by default `agent_files/<name>/`) under the work root, with a name that does not start with `_`, and is left out otherwise.
+`recorded_by.agent` is the agent's name when the current directory is inside an agent home, a standalone or lane peer folder resolved through [folder identity](fleet-config.md#inferring-the-agent-from-the-working-directory) and matched to the `agents` map, and is left out otherwise.
 
 ### Options
 
 Each option's `id` is an uppercase letter assigned in order, `A` for the first `--option`, `B` for the second, and so on.
-A card has between two and 26 options.
 The recommendation names one of the card's option IDs.
 
 ### Option References
@@ -249,11 +249,11 @@ A key lets an automated requester open a card once and close it later without tr
 - `close --key KEY` closes every open card holding the key.
 - `add` without `--key` follows [Retried Commands](cli-tolerance.md#retried-commands), which return an open card that already holds the same request.
 
-The fleet-monitor daemon's `stuck-input` card uses a key naming the fleet and the stuck draft, so it opens one card per stuck draft and closes that card itself once the lead's input box is empty, as the [fleet-monitor daemon](agent-fleet.md#fleet-monitor-daemon) requires.
+The fleet-monitor daemon's `stuck-input` card uses a key naming the fleet and the stuck draft, so it opens one card per stuck draft and closes that card itself once the captain's input box is empty, as the [fleet-monitor daemon](agent-fleet.md#fleet-monitor-daemon) requires.
 
 ## Commands
 
-Every command accepts `--file PATH` and `--fleet`, before or after the command name.
+Every command accepts `--file PATH`, `--config PATH`, and `--fleet`, before or after the command name.
 The switch synonyms, case-insensitive letters and enumerated values, and derived defaults of every command are those of [Tolerant CLI](cli-tolerance.md#tool-sections).
 Wherever a command takes a letter, it also takes a citation `<log-id>:<letter>`; wherever it takes a ruling number, it also takes `<log-id>:<number>`.
 A citation naming another log's identifier is an error.
@@ -277,7 +277,7 @@ It fails when the file already exists; it checks that while holding the lock, so
 - `--session NAME`, `--parent LETTER`, and `--follows LETTER` place the card; see [Sessions](#sessions).
 - `--requester NAME`, `--blocks ID ...`, and `--key KEY` are optional.
 
-The output names the card's letter, its `ask` label when the new card is in a session, and whether it was created, as `created: true`, or already open under the same key, as `created: false`, in which case it names only the letter.
+The output names the card's letter, its `ask` label when the new card is in a session, and whether it was created, as `created: true`, or already open under the same key or as the same retried request, as `created: false`, in which case it names only the letter.
 
 ### `promote`
 
@@ -288,21 +288,19 @@ The result must hold everything a decision needs, or nothing is written.
 
 ### `list`
 
-`list` prints a mapping whose `cards` key holds a summary of each matching card, an empty list when none match: its letter, type, session, ask label, and owner when set, status, section, question, deadline when set, and `overdue: true` when its deadline has passed while it is open.
+`list` prints a mapping whose `cards` key holds a summary of each matching card, an empty list when none match: its letter, type, session, ask label, and owner when set, status, section, question, `changed_at`, deadline when set, and `overdue: true` when its deadline has passed while it is open.
 
 - `--status STATUS` filters by status and may be repeated; the default is `open`, or every status when `--ruling`, `--session`, or `--key` is given, and `all` matches every status.
 - `--overdue` keeps only open cards whose deadline has passed, which is the scan for silent defaults that now apply.
 - `--key KEY` keeps only cards holding that key.
-- `--search TEXT` keeps only cards whose question, option texts, key, or answer note contain the text, ignoring case.
+- `--search TEXT` keeps only cards whose question, context, option texts, key, or answer note contain the text, ignoring case.
   `list --status answered --search TEXT` is the lookup of recorded rulings to run before asking the operator again.
 - `--ruling N` keeps only the card holding ruling number `N`, current or revised, given as a number or a citation.
 - `--type TYPE` keeps only decisions or only questions.
 - `--session NAME` keeps only the session's cards and lists them in ask order.
-- `--since WHEN` and `--until WHEN` inclusively filter the latest change, combine with every existing filter, and leave the default statuses unchanged (R-FLEET-121 in [Agent Fleet Coordination Requirements](agent-fleet-requirements.md#r-fleet-121-decision-log-change-date-filters)).
-  Use the current answer's recorded `at` time, including a revision, the closing `at` time for withdrawn or superseded cards, and creation time otherwise; archiving does not change that date, and archived cards remain eligible.
-  WHEN accepts the shared timestamp parser's existing forms, `YYYY-MM-DD` in UTC (start of day for since, end for until), or an existing duration such as `24h` interpreted as that long ago; invalid or out-of-range values are usage errors listing these forms.
-  Every summary carries its canonical UTC `changed_at` timestamp.
-- `--search` also reads a card's context.
+- `--since WHEN` and `--until WHEN` keep only cards whose `changed_at` falls within the bounds, inclusive; they combine with every other filter and leave the default statuses unchanged (R-FLEET-121 in [Agent Fleet Coordination Requirements](agent-fleet-requirements.md#r-fleet-121-decision-log-change-date-filters)).
+  `changed_at` is the current answer's `at` time, a revision's included, for an answered card, the closing `at` time for a withdrawn or superseded card, and `created` otherwise; archiving does not change it, so archived cards still match.
+  WHEN is a timestamp in any form the shared timestamp parser accepts, a UTC date `YYYY-MM-DD` (the start of the day for `--since` and its end for `--until`), or a duration such as `24h`, read as that long ago; an invalid or out-of-range value is a usage error that lists these forms.
 
 An answered card's summary also carries, as `quote`, its evidence quote, and its `ruling` number when it has one.
 
@@ -348,7 +346,7 @@ Unlike every other command, `export` prints Markdown, not YAML, and does not sta
 
 ### `check`
 
-`check LETTER` reports whether the letter names an open decision, for a blocker ledger.
+`check LETTER` reports whether the letter names an open card, for a blocker ledger.
 It prints the letter, whether it exists, and its status, and exits with:
 
 - `0` when the card exists and its status is `open`.
@@ -414,7 +412,7 @@ The skill implements these parts of the agent fleet specification and requiremen
 - [Fleet Configuration and Agent File Layout](fleet-config.md)
 - [R-FLEET-074: Decision Log Follows the Layout](agent-fleet-requirements.md#r-fleet-074-decision-log-follows-the-layout)
 - [R-FLEET-075: Agent Identity Follows the Layout](agent-fleet-requirements.md#r-fleet-075-agent-identity-follows-the-layout)
-- [Operator Rulings](../../skills/agent-fleet/references/coordinator-interfaces.md#operator-rulings)
+- [Operator Rulings](../../skills/agent-fleet/references/quartermaster-interfaces.md#operator-rulings)
 - [Tolerant CLI](cli-tolerance.md)
 - [R-FLEET-085: Clear Intent Is Fixed and Reported](agent-fleet-requirements.md#r-fleet-085-clear-intent-is-fixed-and-reported)
 - [R-FLEET-086: Answers Resolve and Add Options](agent-fleet-requirements.md#r-fleet-086-answers-resolve-and-add-options)

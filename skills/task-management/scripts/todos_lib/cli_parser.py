@@ -1,4 +1,4 @@
-"""CLI argument parser."""
+"""The todos.py argument parser: every command and its flags."""
 
 import argparse
 import sys
@@ -20,15 +20,25 @@ _FILE_SPEC = f"'PATH:OP', OP one of {'/'.join(FILE_OPS)}"
 _STATE = {"--state": "--status"}
 
 
+INPUT_EXAMPLE = """- add:
+    title: "Fix the build"
+    priority: "high"
+- add:
+    title: "Update the README"
+"""
+
+
 def _free_text(switch: str) -> Callable[[str], str]:
     """Return the type of a free-text switch, which reads an escaped line break as a line break."""
     return lambda value: cli_tolerance.read_escaped_breaks(switch, value, sys.stderr)
 
 
 def setup_arg_parser() -> cli_tolerance.TolerantParser:
-    """Set up argument parser with all subcommands."""
+    """Return the parser for every todos.py command."""
     parser = cli_tolerance.TolerantParser(
+        input_example=INPUT_EXAMPLE,
         synonyms={"--path": "--file"},
+        checks_after_parse=True,
         description="YAML todos management CLI",
         epilog="Run 'todos.py COMMAND --help' for detailed command usage.",
     )
@@ -105,6 +115,7 @@ def _add_field_args(cmd: argparse.ArgumentParser, update: bool) -> None:
     cmd.add_argument("--blocked-reason", type=_free_text("--blocked-reason"),
                      help=f"Reason the task is blocked; sets status to blocked{clear}")
     cmd.add_argument("--due", help=f"Due date, YYYY-MM-DD{clear}")
+    cmd.add_argument("--assignee", help="Fleet agent or lane name")
     cmd.add_argument("--assignee-kind", choices=ASSIGNEE_KINDS,
                      help="Assignee kind" + ("; omit to edit the current assignee" if update else ""))
     cmd.add_argument("--assignee-name", help=f"Human assignee name{clear}")
