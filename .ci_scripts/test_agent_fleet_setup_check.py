@@ -8,6 +8,7 @@ import io
 import shutil
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from agent_fleet_test_support import agent, agent_list_json, lib, run_script
 from agent_fleet_setup_support import CONFIG, World, findings, item, yaml_lite
@@ -81,11 +82,31 @@ class SetupCheckTest(unittest.TestCase):
         self.assertIn("fleet-config.yaml", err)
         self.assertEqual({folder for folder in self.world.base.rglob("*") if folder.is_dir()}, before)
 
+    def test_by_default_only_findings_are_listed_and_fine_items_counted(self) -> None:
+        self.world.write_config(CONFIG.replace("lane: builders", "lane: testers"))
+        code, document, lines, _ = self.world.run("--fleet", "demo", all_items=False)
+        self.assertEqual(code, 3)
+        self.assertEqual([f"{e['area']}/{e['id']}" for e in document["items"]], ["agent-homes/builder1"])
+        _, everything, _, _ = self.world.run("--fleet", "demo")
+        fine = [e["status"] for e in everything["items"] if e["status"] not in ("missing", "wrong")]
+        self.assertEqual(document["fine"], {status: fine.count(status) for status in dict.fromkeys(fine)})
+        self.assertEqual(lines[-1], "Summary: 1 errors in 1 checks; 1 error lines above; "
+                                    f"{len(fine)} fine items not listed; rerun with --all")
+
+    def test_all_and_full_list_findings_before_fine_items(self) -> None:
+        self.world.write_config(CONFIG.replace("lane: builders", "lane: testers"))
+        for switch in ("--all", "--full"):
+            with self.subTest(switch=switch):
+                _, document, lines, _ = self.world.run("--fleet", "demo", switch, all_items=False)
+                self.assertEqual(document["items"][0]["id"], "builder1")
+                self.assertGreater(len(document["items"]), 1)
+                self.assertEqual(lines[-1], "Summary: 1 errors in 1 checks; 1 error lines above")
+
     def test_items_keep_the_area_order(self) -> None:
         _, document, _, _ = self.world.run("--fleet", "demo")
         areas = list(dict.fromkeys(entry["area"] for entry in document["items"]))
         self.assertEqual(areas, ["herdr", "agent-clis", "names", "config", "work-root", "agent-homes", "inboxes",
-                                 "task-board", "decision-log", "work-log", "daemon", "envoy"])
+                                 "task-board", "decision-log", "work-log", "daemon", "skills-sync", "envoy"])
 
     def test_missing_inbox_is_created_with_a_note(self) -> None:
         inbox = self.world.agents / "+builders" / "builder2" / "_inbox"
@@ -443,6 +464,16 @@ class LegacyDiscoveryTests(unittest.TestCase):
                                       for path in self.world.base.rglob("*")}, before)
                     old.unlink()
                     config.write_text(CONFIG, encoding="utf-8")
+
+
+class ZoneProblemTests(unittest.TestCase):
+    def test_a_zone_lookup_os_error_is_reported_as_an_unknown_zone(self) -> None:
+        # Python 3.13's tzdata fallback opens a directory key such as "Europe" and raises IsADirectoryError.
+        records = lib("setup_records")
+        root_file = make_temp_dir(self) / "root.yaml"
+        root_file.write_text("timezone: Europe\n", encoding="utf-8")
+        with mock.patch.object(records, "ZoneInfo", side_effect=IsADirectoryError(21, "Is a directory")):
+            self.assertIn("not a known IANA zone", records._zone_problem(root_file))
 
 
 if __name__ == "__main__":

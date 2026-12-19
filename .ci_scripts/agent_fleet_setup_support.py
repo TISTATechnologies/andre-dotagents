@@ -48,6 +48,8 @@ class World:
         self.on_path = {"herdr", "claude", "codex"}
         self.herdr = FakeHerdrRun({("agent", "list"): agent_list_json(agent("w:1", "captain", "claude"))})
         self.units = {"is-enabled": "enabled", "is-active": "active"}
+        # Not a git clone unless a test makes it one, so the skills-sync item is information only.
+        self.skills_checkout = base / "skills-checkout"
         for folder in ("captain", "envoy", "+builders/builder1", "+builders/builder2"):
             (self.agents / folder / "_inbox" / "read").mkdir(parents=True)
         for inbox in self.agents.rglob("_inbox"):
@@ -68,16 +70,21 @@ class World:
     def unit_run(self, argv: list[str]) -> tuple[int, str, str]:
         return 0, self.units.get(argv[2], "") + "\n", ""
 
-    def run(self, *argv: str, cwd: Path | None = None) -> tuple[int, dict, list[str], str]:
+    def run(self, *argv: str, cwd: Path | None = None, all_items: bool = True) -> tuple[int, dict, list[str], str]:
+        """Run the check; all_items adds --all, so the fine items most tests look up are listed."""
+        argv = (*argv, "--all") if all_items else argv
         out, err = io.StringIO(), io.StringIO()
         system_io = setup_check.Io(env=self.env, cwd=cwd or self.root, herdr_run=self.herdr,
                                    which=lambda name: f"/bin/{name}" if name in self.on_path else None,
-                                   unit_run=self.unit_run, system="Linux", out=out, err=err)
+                                   unit_run=self.unit_run, system="Linux", out=out, err=err,
+                                   skills_checkout=self.skills_checkout)
         try:
             code = setup_check.main(list(argv), system_io)
         except SystemExit as stop:
             code = int(stop.code or 0)
         lines = out.getvalue().splitlines()
+        if lines and lines[0].startswith("Output: ") and " saved to " in lines[0]:
+            lines = Path(lines[0].split(" saved to ", 1)[1]).read_text(encoding="utf-8").splitlines()
         yaml_lines = [line for line in lines if not line.startswith(("error: ", "Summary: "))]
         document = yaml_lite.loads("\n".join(yaml_lines) + "\n") if yaml_lines else {}
         return code, document or {}, lines, err.getvalue()

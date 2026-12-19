@@ -34,6 +34,7 @@ The work root is `$AGENT_WORK_ROOT`, else the first directory upward holding `ag
 Configuration comes from `--config`, `$AGENT_FLEET_CONFIG`, the per-user `${XDG_CONFIG_HOME:-~/.config}/agent-fleet/fleet-config.yaml` (or `fleets.yaml`), then a tracked `agents/fleet-config.yaml` (or `agents/fleets.yaml`); the first found wins whole.
 Prefer the per-user file, and never create one file when the other exists.
 Kind commands come from `references/agent-kinds.yaml`, merged with the `kinds` map; treat a command marked `verified: false` as unconfirmed.
+Keep the skills checkout current with upstream, or with the private fork's branch when one is in use, the way the operator chose at setup.
 
 Read `references/fleet-lifetimes.md` before assigning roles, dispatching ephemeral work, or starting an on-call agent.
 
@@ -84,8 +85,8 @@ A captain, quartermaster, or admiral never ends a wake with nothing in motion; r
 With no actionable work, in the same wake: refill from directed sources, queue labeled notional work on local seats within lane limits (or cloud seats within an operator allowance), or record a `blocked: need direction` card.
 Notional work stays labeled, is discardable, and yields at once to directed work.
 Never invent directed work.
-Only the quartermaster, the admiral covering an absent quartermaster, or the operator grants allowances with `fleet_monitor_policy.py grant add POOL AMOUNT --until TIME`; money pools stay operator-only.
-When the gate denies for lack of a grant, ask the quartermaster for one, naming that command.
+Only the admiral (or a configured quartermaster), or the operator, grants allowances with `fleet_monitor_policy.py grant add POOL AMOUNT --until TIME`; money pools stay operator-only.
+When the gate denies for lack of a grant, ask the admiral (or a configured quartermaster) for one, naming that command.
 
 ## Fleet Monitor Daemon
 
@@ -103,22 +104,26 @@ To learn why a wake did or did not happen, read `$XDG_STATE_HOME/fleet-monitor/<
 ## Backends and Capacity
 
 An agent is local only when its entry's `backend` names a `local` entry in the backend registry; otherwise it counts as cloud, or `unassigned` with no `backend`.
-Manage the registry only with `fleet_backends.py`; only the quartermaster, a covering admiral, or the operator changes it, and anyone may run `usage`.
-Stay within your fleet's lane limit on each backend, shown in the `Backends:` section of a dispatch wake; nothing enforces it, so report spare or starved capacity to the quartermaster ([lane limits](references/fleet-rules.md#lane-limits)).
+Manage the registry only with `fleet_backends.py`; only the admiral (or a configured quartermaster), or the operator, changes it, and anyone may run `usage`.
+Stay within your fleet's lane limit on each backend, shown in the `Backends:` section of a dispatch wake; nothing enforces it, so report spare or starved capacity to the admiral (or a configured quartermaster) ([lane limits](references/fleet-rules.md#lane-limits)).
 
 ## Operator Decisions
 
 Keep the operator's decision queue with the `decision-log` skill, one card per decision with a recommendation and a silent default, plus open questions and unfixed review findings; fleet specifics are in [Decision Log Rulings](references/fleet-rules.md#decision-log-rulings).
+A fleet's decision log is the sole record of where that fleet's owner decisions came from; never cite its cards or rulings in a work product.
+Budget and resource allocation is recorded by the quartermaster or admiral, or in the fleet's own log when its captain acts as quartermaster.
 Recheck open cards against landed work before sending the operator the list of open cards, and never let silence strand work.
 When the operator must know now, send `fleet_notify.py note --level urgent|fyi --title TEXT --body TEXT [--link PATH-OR-URL]`.
 Only a captain, the quartermaster, or the admiral sends notes, and a coder only while its captain is missing or hung; exit 4 means the card was written but the note was not shown.
 
-## Quartermaster
+## Quartermaster Duties
 
+These duties belong to the admiral unless the operator configures a separate quartermaster seat or names a fleet's captain as its quartermaster; that captain records its allocation rulings in its fleet's decision log.
 Follow the fleet specification's Quartermaster Role section and `references/quartermaster-interfaces.md`.
 Manage shared resources and infrastructure across fleets as the quartermaster; leave priorities and operator-facing status and refusals to the admiral.
-With no quartermaster, the admiral covers its duties and records resource moves separately from priority decisions; money, hard caps, and allowances remain operator settings.
+Record resource moves separately from priority decisions; money, hard caps, and allowances remain operator settings.
 Run `fleet_backends.py usage` before moving thread limits, local lanes, or budget shares between fleets; when one fleet holds unused allocation that another needs, move it in that wake, tell both captains, and log it.
+Set pacing (`over_pace_percent`, `behind_pace_percent`, `small_adjustment_max_percent`) only in the policy's top-level `budget`; a role-level budget fails validation.
 Run `repo_hygiene.py` for branch and worktree counts; the captain deletes what it flags.
 Run `seat_watch.py --fleet <fleet>` to keep the hang watch current, and re-arm it when its lease ends.
 Record each decision with `event_log.py append "text"`; never edit the event log any other way.
@@ -126,7 +131,8 @@ Escalate the [operator-only actions](references/fleet-rules.md#operator-only-act
 
 ## Armada and Task Forces
 
-The hierarchy is owner, admiral, captain; the quartermaster manages shared resources.
+The hierarchy is owner, admiral, captain.
+The admiral sets objectives, priorities and resource policy across fleets, and performs the quartermaster duties itself unless a separate quartermaster is configured.
 As admiral, set objectives, priorities, and resource policy, monitor progress, and route denials and refusals to the owner.
 Treat direction from the owner directly or through any envoy as owner direction.
 Act as captain for a fleet with no captain.

@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date as Date, datetime, time, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -68,7 +68,7 @@ def zone_info(name: str) -> ZoneInfo:
     """Return the zone named name, or raise WorkLogError when it is not a known IANA zone."""
     try:
         return ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError) as error:
+    except (ZoneInfoNotFoundError, ValueError, OSError) as error:
         raise WorkLogError(f"unknown time zone {name!r}: use an IANA name such as America/New_York") from error
 
 
@@ -99,6 +99,16 @@ def host_zone(env: Mapping[str, str], localtime: Path | None = None) -> str | No
 def timestamp(moment: datetime, zone: str) -> str:
     """Return moment in zone as YYYY-MM-DDTHH:MM:SS+HH:MM."""
     return moment.astimezone(zone_info(zone)).replace(microsecond=0).isoformat()
+
+
+def utc_timestamp(moment: datetime) -> str:
+    """Return moment in UTC as YYYY-MM-DDTHH:MM:SSZ."""
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def at_time(date: str, clock: str, zone: str) -> str:
+    """Return date at the HH:MM clock time in zone as YYYY-MM-DDTHH:MM:SS+HH:MM."""
+    return datetime.combine(Date.fromisoformat(date), time.fromisoformat(clock), zone_info(zone)).isoformat()
 
 
 def today(moment: datetime, zone: str) -> str:

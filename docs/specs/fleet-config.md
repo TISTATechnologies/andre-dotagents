@@ -35,11 +35,12 @@ kinds: {}
 - `kinds`: the agent-kinds map, in the form the former override's `agent_kinds` section had, merged key by key over the built-in kinds.
 - `roles`: project role definitions merged over the [shipped role catalog](fleet-roles.md#project-roles).
 - `fleet`: an optional fleet identity override, separate from agent names, under [Fleet Identity](fleet-roles.md#fleet-identity).
-- `setup`: setup answers, including `envoy: declined` under [Fleet Setup Check](fleet-setup-check.md).
+- `setup`: setup answers, including `envoy: declined` under [Fleet Setup Check](fleet-setup-check.md), and `skills_sync` with `skills_sync_at` under [Skills Sync](fleet-setup-check.md#skills-sync).
 - `agents`: the optional map of intended agent setup, defined in [Agents Map](#agents-map).
   It is read from the selected file.
 - `meta`: the optional block that makes the fleet a meta fleet, defined in [Meta and Fleet Keys](#meta-and-fleet-keys).
 - `mail`: the optional block of [Agent Mail](agent-mail.md) settings; its one key, `drain_limit`, an integer of at least 1, is how many messages `agent_mail.py drain` prints at most, 10 when unset.
+- `work_log`: the optional block of [Work Log](work-log.md#storage) settings; its one key, `root`, an absolute path or a path starting with `~/`, is the work log root, the default root when unset.
 
 An unknown top-level key, an unknown `layout` key, or an unknown key inside an agent entry is a configuration error.
 The schema `skills/agent-fleet/references/agent-kinds.schema.json` keeps validating the merged `kinds` map.
@@ -385,7 +386,7 @@ Any other placeholder in a template is a configuration error that names the temp
 - `agent launch NAME [PANE]` starts a listed agent that is not running.
 - `agent relaunch NAME [--fresh] [--session ID]` exits the agent and starts it again in the same pane, resuming its session by default.
 - `agent stop NAME` exits the agent and leaves its tab open.
-- `agent check` reports differences between the map and what is running.
+- `agent check [--all]` reports differences between the map and what is running, faults first and the rest counted unless `--all` is given, as [Agent-Friendly Output](cli-tolerance.md#agent-friendly-output) describes.
 
 `entry` commands:
 

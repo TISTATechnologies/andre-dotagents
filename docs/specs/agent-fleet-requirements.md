@@ -193,6 +193,7 @@ Silence does not prove receipt.
 ## State Management Requirements
 
 These requirements define how state is managed and validated.
+[Fleet Policy Requirements](fleet-policy-requirements.md) owns removing keys from the fleet policy.
 
 ### R-FLEET-019: No Status Mirror Files
 
@@ -262,6 +263,7 @@ A direct herdr send SHALL be permitted only as a documented last resort when tha
 A wrapper refusal, including a busy seat, unsubmitted input, a blocked dialog, an unknown state, or a profile mismatch, SHALL NOT count as a broken wrapper or permit that last resort.
 The wrapper's tier 3 remains subject to R-FLEET-016 and SHALL NOT be used by the daemon.
 The daemon SHALL use the wrapper's explicit external-caller mode with the reserved `fleet-monitor` name.
+Because the wrapper refuses that mode inside a herdr pane, the daemon SHALL refuse to start inside one, before any herdr call, with an `Error:` line that says to run it as a service or outside herdr.
 The skill text and scripts SHALL reference skill tools by their installed absolute paths, and the daemon SHALL resolve them once at start and fail fast when a required tool is missing.
 An unattended daemon SHALL report a missing or broken wrapper instead of automatically invoking the direct-herdr last resort.
 
@@ -315,10 +317,10 @@ Rationale: Herdr session names and pane IDs are per server, so addressing cannot
 
 ### R-FLEET-030: Quartermaster Role
 
-The system SHALL define an inter-fleet quartermaster for the fleets on one host that allocates threads, local lanes, and cloud budget shares between fleets under R-FLEET-125 and owns shared host resources (host budgets, heavy-run locks, and model hosts).
-The quartermaster SHALL handle resource policy execution and shared infrastructure, including repository hygiene, seat watching, and the shared repository update relay, while the admiral handles priorities, competing objectives, operator status notes, and reported denials and refusals under [Armada](armada.md).
+The system SHALL define inter-fleet quartermaster duties for the fleets on one host, performed by the admiral unless a separate quartermaster is configured, that allocate threads, local lanes, and cloud budget shares between fleets under R-FLEET-125 and own shared host resources (host budgets, heavy-run locks, and model hosts).
+The holder of those duties SHALL handle resource policy execution and shared infrastructure, including repository hygiene, seat watching, and the shared repository update relay, while the admiral handles priorities, competing objectives, operator status notes, and reported denials and refusals under [Armada](armada.md).
 The tooling SHALL provide no cross-host messaging or relay; fleets on different hosts use a channel the user sets up.
-With no quartermaster, the admiral SHALL cover its duties under R-FLEET-146.
+R-FLEET-146 states how the duties resolve to the admiral or a configured quartermaster.
 
 Rationale: Shared resources need one allocator while fleet strategy stays separate from resource moves.
 
@@ -634,6 +636,7 @@ Each pool's allowance MAY set:
 - a burn check, in which one notional seat runs for 15 minutes and its measured burn decides whether more notional seats open on that pool.
 
 The pace gate and the budget pace check SHALL use one straight-line mark.
+They SHALL read their over-pace percentage from one fleet-level budget setting, and the behind-pace percentage and the quartermaster's small-adjustment limit SHALL also be set once per fleet budget and not per role.
 
 Rationale: Closing seats at a hard cap overshoots it, and a leftover allocation that expires at reset is free to spend.
 
@@ -660,7 +663,7 @@ Rationale: Spending money or working blind on usage, or with no one watching, ne
 ### R-FLEET-059: Budget Meter Reader
 
 Each budget pool in the policy SHALL name the command that prints its usage, and the fleet SHALL provide one meter reader that runs it within a timeout and records the reading with a timestamp as an entry in the fleet event log, without adding a state file.
-The pace gate, the budget pace check, and an admiral covering an absent quartermaster SHALL share that reader.
+The pace gate, the budget pace check, and the admiral (or a configured quartermaster) SHALL share that reader.
 A failed command, or a reading older than a configured age, SHALL count as unreadable, meaning no notional work on that pool.
 Usage SHALL be read from each provider's own meter, and pace decisions SHALL use the window's straight-line mark and not the short-term rate, because meters move in whole-percent steps.
 
@@ -981,12 +984,12 @@ Rationale: One path pastes the text as a block, while another types it key by ke
 
 These requirements move budget grants out of the decision log into the fleet-monitor policy, where only the quartermaster or the operator can write them.
 
-### R-FLEET-098: Only the Quartermaster or the Operator Grants
+### R-FLEET-098: Only the Quartermaster Duty Holder or the Operator Grants
 
-The grant command SHALL accept a caller outside any herdr pane, which is the operator, and, except for a money pool, the caller in the quartermaster's own pane or in the admiral's pane when it covers an absent quartermaster under R-FLEET-146, and SHALL refuse every other caller with the message `budget decisions belong to the quartermaster (<name>)`.
+The grant command SHALL accept a caller outside any herdr pane, which is the operator, and, except for a money pool, the caller in the pane of the admiral or of a configured quartermaster, resolved under R-FLEET-146, and SHALL refuse every other caller with the message `budget decisions belong to the admiral or configured quartermaster (<name>)`.
 This is a guard against mistakes and overreach and not a security boundary, since every caller runs as the same Unix user and its environment can be faked, like the `HERDR_ENV` check of the safe-send gate.
 
-Rationale: A captain does not grant itself shared budget, while the admiral covering an absent quartermaster may make non-money grants.
+Rationale: A captain does not grant itself shared budget, while the admiral (or a configured quartermaster) may make non-money grants.
 
 ### R-FLEET-099: Grants Live in the Policy and Are Recorded
 
@@ -1369,7 +1372,7 @@ The ban on roster files SHALL stay, and its wording SHALL say that `agents` hold
 
 ## Backend Capacity Requirements
 
-These requirements extend the backend registry to cloud services, add one validating management tool and cross-fleet capacity view, make load and capacity reporting honest, and define host-scoped resource authority and admiral fallback.
+These requirements extend the backend registry to cloud services, add one validating management tool and cross-fleet capacity view, make load and capacity reporting honest, and define host-scoped resource authority held by the admiral unless a separate quartermaster is configured.
 The [Backend Capacity](backend-capacity.md) specification describes how each requirement is met.
 
 ### R-FLEET-140: Backend Registry Covers Local and Cloud
@@ -1403,7 +1406,7 @@ Rationale: One validating writer prevents drift, preserves operator comments, an
 ### R-FLEET-143: Who Changes the Backend Registry
 
 Anyone MAY run the read commands (`list`, `show`, `validate`, `usage`).
-Only the quartermaster, the admiral covering an absent quartermaster (R-FLEET-146), or the operator SHALL run a command that changes the registry, and the tool SHALL refuse other callers by their herdr pane.
+Only the admiral (or a configured quartermaster) under R-FLEET-146, or the operator, SHALL run a command that changes the registry, and the tool SHALL refuse other callers by their herdr pane.
 The quartermaster role MAY change `status`, `notes`, and `lane_limits` within `lanes` on its own call (with limits under R-FLEET-125), while `add`, `remove`, and `set NAME lanes` SHALL require `--ruling LOG:N` when the caller is not the operator.
 
 Rationale: Structural capacity changes follow the operator's word, while operational status, notes, and reallocations belong to the quartermaster role.
@@ -1423,13 +1426,13 @@ A loaded-model count (such as Ollama's `/api/ps`) SHALL NOT be reported as reque
 
 Rationale: Reporting unreadable values as zero or loaded models as active requests misleads captains into oversubscribing or avoiding healthy backends.
 
-### R-FLEET-146: Host-Scoped Resources and Admiral Fallback
+### R-FLEET-146: Host-Scoped Resources and Admiral Resource Duties
 
 The quartermaster's tooling SHALL cover fleets on one host and SHALL NOT provide cross-host messaging or a cross-host relay.
-When no quartermaster is configured, the admiral SHALL cover its duties and authority, including non-money budget grants (R-FLEET-098), registry changes (R-FLEET-143), and timed check results, while keeping strategic priorities and resource moves in separate records.
-Tools SHALL accept that admiral wherever they accept the quartermaster, and wakes SHALL name the role actually held by that agent.
+The admiral SHALL hold the quartermaster duties and authority unless a separate quartermaster is configured, including non-money budget grants (R-FLEET-098), registry changes (R-FLEET-143), and timed check results, while keeping strategic priorities and resource moves in separate records.
+Tools SHALL accept that admiral wherever they accept a configured quartermaster, a policy SHALL be valid with an admiral block holding the quartermaster settings and no quartermaster block, and wakes SHALL name the role actually held by that agent.
 Operator-only actions, including money, hard caps, allowances, reserves, reset-eve windows, and R-FLEET-036, SHALL stay the operator's.
-An agent SHALL retain one role; covering missing duties SHALL NOT assign that agent a second role.
+An agent SHALL retain one role; holding the quartermaster duties SHALL NOT make the admiral a second role, and a policy naming one agent as both admiral and quartermaster SHALL be refused with the remedy to omit the quartermaster.
 
 Rationale: An armada can run without a dedicated quartermaster while preserving separate strategic and resource records.
 
@@ -1479,6 +1482,16 @@ Automatic registration SHALL modify only the selected fleet mapping in an existi
 ### R-FLEET-175: Detected Agent Roles
 
 The setup check SHALL ask for the role of an automatically detected persistent agent whose entry has no role.
+
+## Decision Provenance Requirements
+
+This requirement says where operator provenance is recorded.
+
+### R-FLEET-176: Decision Log is the Sole Provenance Record
+
+A fleet's decision log SHALL be the sole record of the provenance of that fleet's owner decisions, and no work product (code, requirements, specifications, feature files, or documentation) SHALL cite a decision-log card, letter, or ruling.
+System budget and resource allocation is not a fleet decision and is recorded by the quartermaster or admiral, except when a fleet's captain also acts as quartermaster, in which case that fleet's decision log records it.
+Every backend-capacity ruling SHALL be recorded in the backend registry configuration and the event log entry of the change that applies it, and decision-log entries and those backend-capacity event-log entries MAY cross-reference each other for discoverability and provenance reconciliation.
 
 ## Peer Requirements
 

@@ -72,7 +72,7 @@ Wrapper behavior to expect:
 - Ready work waiting for a thread stays queued and is not idleness.
 - Backend use is the backend's reported load, not seat processes.
   Other fleets on the host share the backend.
-- To get more than your share, report spare or starved capacity to your quartermaster, or the admiral covering an absent quartermaster.
+- To get more than your share, report spare or starved capacity to the admiral (or a configured quartermaster).
   With neither, keep configured allocations and send the request to the operator.
   A move still needs a standing operator ruling, and the admiral records resource moves separately from strategic priorities.
 
@@ -114,7 +114,7 @@ Everything else is content in a wake, not a reason.
 - The giving fleet stops new dispatches above its reduced share and lets current turns finish.
   Shares may move back when it has ready work again; operator priorities decide ties.
 - Raising totals, money, hard caps, allowances, and reserves stay the operator's.
-  A small change to a pool's own target is limited by `quartermaster.budget.small_adjustment_max_percent`.
+  A small change to a pool's own target is limited by `budget.small_adjustment_max_percent`.
 - Built in this skill: `seat_watch.py`, `repo_hygiene.py`, `event_log.py`, and the daemon's hang watch; [Quartermaster Interfaces](quartermaster-interfaces.md) gives the formats.
   The heavy-run lock, the budget ledger and pace check (`fleet-budget check-in`), and the host change helper are not built.
   The quartermaster manages budget, and the operator relays pacing and cost rules to it and never edits budget files.
@@ -140,13 +140,13 @@ Each such action found in an event log must cite a ruling as `<log-id>:<number>`
 
 ## Optional Hierarchy and Role Resolution
 
-- Resource authority resolves to top-level `quartermaster.name`, then the one quartermaster name shared by captain entries, then the configured admiral when no quartermaster is named.
+- Resource authority resolves to top-level `quartermaster.name` when set, then the one quartermaster name shared by captain entries, else the configured admiral, which is the default.
   An explicit legacy `quartermaster_captain` designation remains accepted, but a lone captain has no implicit shared-resource authority.
   The number of configured fleets or running seats grants no authority.
-- With no quartermaster, the admiral covers backend registry changes, non-money budget grants, and timed infrastructure check results, recording resource moves separately from strategic priorities.
+- The resource holder takes backend registry changes, non-money budget grants, and timed infrastructure check results, and must record resource moves separately from strategic priorities.
   With no captain, the admiral acts as captain for that fleet.
-  With neither resource role nor fallback, keep configured shares, redistribute nothing, and send requests to the operator.
-  Captains retain only their own bounded small calls, including a pool target change up to `quartermaster.budget.small_adjustment_max_percent` (default 2), and reading timed budget and backend results; that is no authority to grant, mutate the shared registry, or raise shared totals.
+  With neither admiral nor quartermaster, keep configured shares, redistribute nothing, and send requests to the operator.
+  Captains retain only their own bounded small calls, including a pool target change up to `budget.small_adjustment_max_percent` (default 2), and reading timed budget and backend results; that is no authority to grant, mutate the shared registry, or raise shared totals.
 - Money, hard caps, allowances, reserves, reset-eve windows, and the other operator-only actions remain with the operator.
 
 ## No-Idle Protocol
@@ -156,7 +156,7 @@ Each such action found in an event log must cite a ruling as `<log-id>:<number>`
   Its title and output say so, its output lands as a separate branch, draft, or report, and you close or hand it over at once when a directed task arrives.
 - A `blocked: need direction` card is a decision-log card whose question starts with that phrase, opened by the captain and escalated to the admiral and the operator.
 - The daemon checks the outcome of a delivered wake only while the fleet is below its minimum and not full.
-- The daemon also checks every quartermaster and admiral duty wake, keeping the two role checks separate, including when the admiral covers absent roles.
+- The daemon also checks every quartermaster and admiral duty wake, keeping the two role checks separate, including when the admiral holds both.
   The only duty outcome that counts is one line the assigned agent appends with `event_log.py append`, after the wake, naming the wake's id:
   `OUTCOME <agent name> duty=<wake id> kind=acted|escalated|none-needed`.
   `none-needed` counts only for a duty wake that carried no flag; a flagged wake needs `acted` or `escalated`.
@@ -166,6 +166,7 @@ Each such action found in an event log must cite a ruling as `<log-id>:<number>`
 
 ## Decision Log Rulings
 
+- The decision log is the sole record of operator provenance; no work product (code, requirements, specifications, feature files, or documentation) cites a decision-log card, letter, or ruling.
 - An operator ruling is an answer given by the operator.
   Record it with `--evidence`, quoting the operator verbatim with where and when the answer was given; an agent message or unquoted answer grants no operator authority.
   The log numbers each one `meta.last_ruling + 1`, in recorded order, never reuses or changes a number, even after archiving.

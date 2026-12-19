@@ -301,17 +301,21 @@ def _rename_captain(captain: dict, name: object, env: Mapping[str, str]) -> None
     captain["name"] = name
 
 
-def _list_item(items: list, index: int, field: str, value: object, *, env: Mapping[str, str]) -> dict:
-    """Return items[index], appending a new captain when index is the next free slot."""
+def _list_item(items: list, path: str, index: int, field: str, value: object, *, env: Mapping[str, str]) -> dict:
+    """Return items[index], appending a new item when index is the next free slot.
+
+    A new captain is seeded from its work_area; a new item of any other list starts empty, and the
+    whole-policy validation after the edit names any required field still missing.
+    """
     if index > len(items):
         raise FleetError(f"list index {index} is past the end; the next new item is {len(items)}")
     if index == len(items):
-        items.append(new_captain(field, value, env, items))
+        items.append(new_captain(field, value, env, items) if path == "captains" else {})
     return items[index]
 
 
 def set_key(policy: dict, key: str, value: object, env: Mapping[str, str]) -> dict:
-    """Set a dotted key in policy, creating missing sections; captains.<len>.work_area appends a new captain."""
+    """Set a dotted key in policy, creating missing sections and list items; a new captain starts from work_area."""
     key = fleet_terms.key(key)
     kind = _walk_schema(policy_schema(), key).get("type")
     parts = key.split(".")
@@ -325,7 +329,8 @@ def set_key(policy: dict, key: str, value: object, env: Mapping[str, str]) -> di
         if following.isdigit():
             if not isinstance(node.get(part), list):
                 node[part] = []
-            node = _list_item(node[part], int(following), parts[index + 2], value, env=env)
+            path = ".".join(part for part in parts[:index + 1] if not part.isdigit())
+            node = _list_item(node[part], path, int(following), parts[index + 2], value, env=env)
         else:
             if not isinstance(node.get(part), dict):
                 node[part] = {}
@@ -335,6 +340,41 @@ def set_key(policy: dict, key: str, value: object, env: Mapping[str, str]) -> di
     else:
         node[parts[-1]] = value
     return policy
+
+
+def _parent_schema(key: str) -> dict:
+    """Return the schema of the section or list item that holds the last part of a dotted key."""
+    parent = key.rpartition(".")[0]
+    return _walk_schema(policy_schema(), parent) if parent else policy_schema()
+
+
+def unset_key(policy: dict, key: str) -> bool:
+    """Remove a dotted key, section, or list item from policy; return False when the policy does not hold it.
+
+    A key the schema requires is refused, so validation never has to explain a missing required key.
+    """
+    key = fleet_terms.key(key)
+    _walk_schema(policy_schema(), key)
+    *parents, last = key.split(".")
+    node: object = policy
+    for part in parents:
+        if isinstance(node, list) and part.isdigit() and int(part) < len(node):
+            node = node[int(part)]
+        elif isinstance(node, dict) and part in node:
+            node = node[part]
+        else:
+            return False
+    if isinstance(node, list) and last.isdigit():
+        if int(last) >= len(node):
+            return False
+        del node[int(last)]
+        return True
+    if not isinstance(node, dict) or last not in node:
+        return False
+    if last in _parent_schema(key).get("required", []):
+        raise FleetError(f"{key} is required and cannot be unset; change it with set")
+    del node[last]
+    return True
 
 
 def render_wake_sample(policy: dict) -> str:

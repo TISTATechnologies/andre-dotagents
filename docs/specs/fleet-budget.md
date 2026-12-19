@@ -108,7 +108,7 @@ No value is clamped to 100.
 
 ## Writing Records
 
-`add` and `end` follow the guard of [Budget Allowance Policy](agent-fleet.md#budget-allowance-policy) for `grant add`, in the same four steps and with the same refusal text, `budget decisions belong to the quartermaster (<name>)`.
+`add` and `end` follow the guard of [Budget Allowance Policy](agent-fleet.md#budget-allowance-policy) for `grant add`, in the same four steps and with the same refusal text, `budget decisions belong to the admiral or configured quartermaster (<name>)`.
 Step 3 is skipped, so every pane caller is refused, for a `cap`, and for a `target`, `ceiling`, or `grant` on a pool with `money: true`.
 Other kinds on a money pool, a `hold` and a `cost-hint`, follow step 3, since neither raises spending.
 The guard is a protection against mistakes and not a security boundary, as it is there.
@@ -116,7 +116,7 @@ The guard is a protection against mistakes and not a security boundary, as it is
 `add` takes:
 
 - `--source TEXT` and `--source-date DATE`: the operator's words, folded to one line with a `Note:` as [Single-Line Text](cli-tolerance.md#single-line-text) defines, and the local date, defaulting to today with a `Note:`.
-- `--quartermaster-call`: records the source `quartermaster call`; the command accepts it only for a `hold`, a `cost-hint`, a `grant` on a pool that is not a money pool, and a `target` or `ceiling` whose value is within `quartermaster.budget.small_adjustment_max_percent` points (default 2) of the pool's current effective target; it refuses it for anything else and names the operator's words as the remedy.
+- `--quartermaster-call`: records the source `quartermaster call`; the command accepts it only for a `hold`, a `cost-hint`, a `grant` on a pool that is not a money pool, and a `target` or `ceiling` whose value is within `budget.small_adjustment_max_percent` points (default 2) of the pool's current effective target; it refuses it for anything else and names the operator's words as the remedy.
 - `--until TIME`: a timestamp form or duration of [Timestamps](cli-tolerance.md#timestamps), or `reset`, which stands for the `resets_at` of the pool's last readable reading and is refused when there is none.
 - `--scope-fleet NAME`, `--agent NAME`, `--model NAME` (repeatable), `--effort NAME`: the scope.
 
@@ -197,7 +197,7 @@ When S is already at or past T, D is T and the mark is T.
 This is the midnight rebase: each day starts from what was actually used, so a miss is spread over the days left and not carried as an old gap.
 
 A pool's pace is `used - mark`, and it is `on the mark` within 1 point, `over` above it, and `behind` below it.
-The result raises `over_pace` or `behind_pace` against `budget.over_pace_percent` (default 5, the one key the gate uses too) and `quartermaster.budget.behind_pace_percent` (default 15), and an active `ceiling` never raises `behind_pace`.
+The result raises `over_pace` or `behind_pace` against `budget.over_pace_percent` (default 5, the one key the gate uses too) and `budget.behind_pace_percent` (default 15), and an active `ceiling` never raises `behind_pace`.
 
 ### Projections
 
@@ -371,7 +371,7 @@ A pool's `meter.command` is run as the user on every tick, so who may set it is 
   Each entry names an executable by its base name, resolved on the installed path and never from the argument's own path, and the switches the executable accepts, each with its value form (none, a pool name, a number, or one of a closed set of words).
   It holds the skill's own meter readers and the supported vendor command-line tools, and nothing else.
 - `fleet-monitor-policy set` on a `meter.command` key, which also covers a new pool, applies the guard of [Writing Records](#writing-records), split by caller:
-  a caller outside herdr, the operator, may set any command; the quartermaster's pane may set a command only when its first word is on the allowlist and every later word is a switch the entry names or a value of the form that switch names; every other caller is refused with the message `budget decisions belong to the quartermaster (<name>)`.
+  a caller outside herdr, the operator, may set any command; the quartermaster's pane may set a command only when its first word is on the allowlist and every later word is a switch the entry names or a value of the form that switch names; every other caller is refused with the message `budget decisions belong to the admiral or configured quartermaster (<name>)`.
 - A command the quartermaster is refused only for its content gets the message `the meter command <word> is not on the allowlist; the operator sets it`, naming the first word or switch that failed, and the file is unchanged.
   A switch is matched exactly, never by prefix or similarity.
 - Every change of a meter command, including one the operator makes, appends `METER-COMMAND <pool> by <name> <old argv> -> <new argv>` to the quartermaster's event log through the event log writer, with each argument shown as a single-line word.

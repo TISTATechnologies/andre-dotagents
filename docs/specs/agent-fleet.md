@@ -69,6 +69,41 @@ Hang watch tracks each herdr name separately: a stalled peer does not mark its l
 Wake reasons from peers are batched per dispatching captain as before, rather than creating extra wakes.
 Idle and no-work checks count todos by lane; ready lane work with an idle peer is a missed dispatch for that peer, within existing backend limits.
 
+### Turning an Agent Into a Lane
+
+Traces To: R-PEER-015, R-PEER-016, R-PEER-017, R-PEER-018
+
+`fleet_agents.py entry lane --from <agent> --lane <lane> [--peer <name>] [--add N] [--dry-run] [--fleet <name>]` turns one agent into a peer.
+The peer name defaults to the agent's map key.
+
+The command first builds the whole plan and runs every check, writing nothing:
+
+1. Load the agents map and resolve `--from`.
+   When `--from` is not in the map but the peer already sits in the lane folder with a matching `lane` key, the move is already done.
+2. Refuse a lane or peer name that fails the name rule, a reserved peer name, a lane equal to any agent name, a peer name another entry already holds, and an existing peer folder while the old home still exists.
+3. Ask herdr for live seats by the agent's name; refuse a seat that is not at its shell, and refuse when herdr cannot be read.
+4. With a rename, refuse an open task whose status is `in_progress` and whose `claimed_by` is the agent; its captain releases the claim first, as [Lane Assignment and Claims](task-management.md#lane-assignment-and-claims) defines.
+5. Apply the map change to a copy of the document and run the same validation `entry set` runs, including lane role and captain sharing.
+
+The plan has these steps, in order; a step already in its end state is left out:
+
+1. Rename `agents/<agent>/` to `agents/+<lane>/<peer>/`, creating the lane folder.
+   One rename carries the agent's `AGENTS.md` and its default `_inbox/`, with unread files, `read/`, and `.gitignore`, so no file is copied or delivered again.
+2. Write the map under its lock: rename the key, set `lane`, rename `captain` values that named the agent, and add each new peer as a copy of the converted entry.
+   When this write fails, the folder is renamed back.
+3. Move a configured inbox outside the home to the peer's resolved inbox, then complete each peer's home, inbox, `read/`, and `.gitignore`.
+4. With a rename, rewrite the assignee and `claimed_by` of each open task and subtask on the board, under the board lock and through the checked writer of [Board and State Writes](#board-and-state-writes).
+5. With a rename, move the agent's hang watch entry under each captain to the peer name through the policy tool's watch edit, which backs the list up first.
+6. Append one event-log line per step.
+
+New peers under `--add N` are named from the peer name without its trailing digits, followed by the lowest unused number from 1, so `builder` adds `builder1` and `builder2`.
+The lane counts every entry whose `lane` names it, so a repeat with the same `--add` adds no one.
+
+Output is a YAML mapping of `agent`, `lane`, `peer`, `dry_run`, and `steps`, the plan as one line per step; an empty `steps` list means there was nothing to do.
+When `agents/+<lane>/AGENTS.md` is missing, a `Note:` on stderr names it as the place for shared lane instructions.
+A failure after the map write leaves the steps before it done and names the failed step; running the command again finishes the rest.
+Turning a lane back into one agent is not supported.
+
 ## Skill Structure
 
 Traces To: R-FLEET-022, R-FLEET-023, R-FLEET-024
@@ -190,6 +225,7 @@ The herdr skill provides two things the daemon needs:
 The `HERDR_ENV` guard confirms that the caller runs inside a herdr pane, where the environment is controlled; it does not check that the herdr server is reachable, which a `herdr` CLI failure (exit 20) reports.
 The daemon is a legitimate external caller that invokes the `herdr` CLI, which finds its server on its own, so the explicit flag documents the exception and keeps the guard for normal agent-to-agent sends.
 The daemon does not run inside a dedicated herdr pane, because a pane is fragile for a background service that should restart automatically, and the service unit does not set `HERDR_ENV=1`, because that would sidestep the guard's intent.
+Since the first guard below would refuse every send, the daemon checks the same condition at start (R-FLEET-024): with `HERDR_ENV=1` or a pane ID set, it prints `Error:` with the remedy, to run it as a service or outside herdr, and exits config-fatal before taking its lock or calling herdr; `status` stays allowed.
 
 Three guards tighten the external-caller mode:
 
@@ -301,7 +337,7 @@ Briefs in spec or ground-truth-bound lanes carry a definition-of-done citation.
 
 ## Kickoff Ritual
 
-Traces To: R-FLEET-004, R-FLEET-015, R-FLEET-027, R-FLEET-028, R-FLEET-067, R-FLEET-069, R-FLEET-070, R-FLEET-071
+Traces To: R-FLEET-004, R-FLEET-015, R-FLEET-027, R-FLEET-028, R-FLEET-067, R-FLEET-069, R-FLEET-070, R-FLEET-071, R-SETUP-008
 
 A task-start script is run at the START of every task and after any compaction instead of trusting memory.
 The kickoff rules point to [Safe-Send Integration](#safe-send-integration) instead of copying send rules or offering a raw-send alternative.
@@ -322,13 +358,13 @@ The script uses `AGENT_WORK_ROOT` when it is set; otherwise it discovers the wor
 A legacy kinds file is refused with the migration diagnostic of R-FLEET-071; it never supplies identities.
 Work-root discovery works inside repository checkouts, but kickoff identity requires running from the agent's own folder.
 When a fleet is named with `--fleet` or `FLEET_MONITOR_FLEET` and one of its captains has the work root as its `work_area`, the script takes the captain name and the board path, the policy's `work.todos`, from that fleet's policy; a work root no captain of the fleet uses keeps the defaults, and a missing or invalid policy is an `Error:` line, with the defaults applied.
-The top-level keys are `kickoff`, `liveness`, `todos`, `inbox`, `rules` (which also holds `gates` and `task_start_ritual`), `repos`, `evergreen` for the captain, `decision_log` only when `agents/_data/decisions.yaml` is missing, and `done`.
+The top-level keys are `kickoff`, `liveness`, `todos`, `inbox`, `rules` (which also holds `gates` and `task_start_ritual`), `repos`, `evergreen` for the captain, `decision_log` only when `agents/_data/decisions.yaml` is missing, `skills_checkout` as [Skills Sync](fleet-setup-check.md#at-kickoff) defines, `done`, and the summary line of [Agent-Friendly Output](cli-tolerance.md#agent-friendly-output), which parses as the key `Summary`.
 Liveness is skipped with a note outside herdr (`HERDR_ENV` not `1`), and the script exits 1 when any section failed, still printing the YAML.
 Kickoff reads live state, with truncation and explicit "read the file" pointers; its only layout repair is the shared [known-agent inbox creation](fleet-config.md#missing-inboxes).
 
 ## Fleet Monitor Daemon
 
-Traces To: R-FLEET-005, R-FLEET-007, R-FLEET-008, R-FLEET-009, R-FLEET-010, R-FLEET-020, R-FLEET-024, R-FLEET-029, R-FLEET-041, R-FLEET-048, R-FLEET-049, R-FLEET-060, R-FLEET-062
+Traces To: R-FLEET-005, R-FLEET-007, R-FLEET-008, R-FLEET-009, R-FLEET-010, R-FLEET-020, R-FLEET-024, R-FLEET-029, R-FLEET-041, R-FLEET-048, R-FLEET-049, R-FLEET-060, R-FLEET-062, R-FLEET-177
 
 The fleet monitor is the standalone daemon that watches the fleet through herdr.
 Captain wake is one job of this daemon: prompting the captain only when conditions say it should act.
@@ -338,18 +374,23 @@ Two executables, `fleet_monitor.py` (the daemon, called `fleet-monitor` below) a
 
 - `fleet-monitor`: the daemon.
   One tick = read the fleet, evaluate wake conditions, maybe deliver one prompt, always log the decision.
-- `fleet-monitor-policy`: CRUD for the policy file (show, get, set, prompt, check); every knob documented in the policy schema; the daemon hot-reloads the policy at the next tick.
+- `fleet-monitor-policy`: CRUD for the policy file (show, get, set, unset, prompt, check); every knob documented in the policy schema; the daemon hot-reloads the policy at the next tick.
   `set` takes one or more KEY VALUE pairs in one call, applies them to one copy, validates once, and writes once, all or nothing.
   A single `set <key> <value>` and `set <key> --file <path>` stay as they are; `--file` still takes one key and multi-line values such as prompt templates.
   An odd number of KEY VALUE arguments is a usage error.
   Keys required together, such as `quartermaster` and `quartermaster_inbox`, are set in that one call, as Optional Hierarchy and Role Resolution states.
+  `unset` takes one or more dotted keys, each a single setting, a whole section, or a list item addressed by index, such as `captains.1`, removes them in the order given from one copy, then validates once and writes once the way `set` does, all or nothing.
+  It refuses with an `Error:` line, writing nothing, a key the schema marks required, a key under `budget.grants`, an operator-only budget key from inside a herdr pane, and any removal whose result fails validation, such as one half of a quartermaster pair; a pair is removed by naming both keys in one call.
+  A key the schema knows but the policy does not hold prints `<key> is not set in <path>` and is skipped; when no named key is held nothing is written, and the call exits 0.
+  An unknown key is an error.
+  A removed setting that has a schema default reads as that default again.
 
 Both take `--fleet <name>` (or the `FLEET_MONITOR_FLEET` environment variable), and everything the daemon owns is instanced by fleet name so several fleets can share one host.
 
 Both executables are Python with the standard library only and read and write YAML through the in-repository YAML library.
 Policy validation runs at three points:
 
-- Write time: `fleet-monitor-policy set` refuses invalid values.
+- Write time: `fleet-monitor-policy set` and `unset` refuse a result that is invalid.
 - Daemon start: an invalid policy fails fast with a clear error, visible through systemd.
 - Hot reload: an invalid edit is rejected, the daemon keeps running on the last good policy, and the error is recorded in `wake_log.yaml`.
 
@@ -371,6 +412,7 @@ A one-captain fleet has a list of one.
 An empty `captains` list uses the admiral as acting captain when its `work_area`, `workspace_id`, and `worker_workspace_id` are configured; without those inputs, validation refuses the policy.
 Every captain in the list gets the full wake evaluation against its own board, with its own state, cooldown, and rate limit; its long wakes go to its own `inbox`.
 List items are addressed by index in `fleet-monitor-policy set`, for example `captains.0.name`.
+Setting a field at the next free index of any list adds an item there: a captain is seeded from its `work_area` as above, and an item of any other list, such as `schedule.duties`, starts empty, so one `set` call gives all its required fields, for example `set schedule.duties.0.name hygiene-count schedule.duties.0.every_minutes 60 schedule.duties.0.result_file hygiene.yaml schedule.duties.0.max_age_minutes 90`.
 A fleet stays on one host, so each fleet's daemon instance watches one herdr server.
 Several fleets may share a host, each with its own instance, policy, and state.
 
@@ -399,7 +441,7 @@ The hang watch reuses the stall hash with each kind's `stall_ignore`, the name m
 
 A duty wake instance has a `schedule` of duties and a `quartermaster` or `admiral` identity.
 Each timed duty's tool runs from a systemd user timer and writes its result file under an XDG state path; the daemon wakes the assigned role with pointers to the result files, which that role only reads.
-The `status-note` duty goes to the admiral; other duties go to the quartermaster, or the admiral covering its absence, with separate `admiral` and `quartermaster` duty state.
+The `status-note` duty goes to the admiral; other duties go to the admiral, or to a configured quartermaster, with separate `admiral` and `quartermaster` duty state.
 A missing assigned role is logged as a skip instead of giving its duties to the other role.
 A duty with `every_minutes` is due that long after its last wake; a duty with `at` times is due when the most recent occurrence of any of them at or before now, on whatever day it falls, came after its last wake, so a duty missed across midnight still fires.
 An `at` time is local wall-clock time: a time the spring DST change skips fires just after the gap, and a time the autumn change repeats fires on its first pass only.
@@ -623,7 +665,7 @@ Liveness after dispatch:
 
 ## Operator Decision Queue
 
-Traces To: R-FLEET-011
+Traces To: R-FLEET-011, R-FLEET-176
 
 The operator decision queue is kept with the `decision-log` skill, a standalone CLI over one YAML file that is neither part of `agent-fleet` nor an extension of task-management, so any project or agent can use it:
 
@@ -635,6 +677,8 @@ Every cut re-checks cards against landed work before publishing.
 An audit that copies a NEEDS-OWNER verdict without grepping the owning unit for a RESOLVED section ships phantom decisions.
 
 Every landed answer triggers the blocker-staleness scan.
+
+The decision log is the sole record of operator provenance, and no work product (code, requirements, specifications, feature files, or documentation) cites a decision-log card, letter, or ruling.
 
 The [Decision Log](decision-log.md) specification is the authority for the card schema and commands.
 
@@ -683,12 +727,13 @@ Repository paths in task metadata alone are not enough, because without an inven
 
 Traces To: R-FLEET-030, R-FLEET-031, R-FLEET-032, R-FLEET-033, R-FLEET-034, R-FLEET-035, R-FLEET-036, R-FLEET-037, R-FLEET-038, R-FLEET-039, R-FLEET-040, R-FLEET-041, R-FLEET-125, R-FLEET-146
 
-The quartermaster covers shared resources for fleets on one host, allocating threads, local lanes, and cloud budget shares under [R-FLEET-125](agent-fleet-requirements.md#r-fleet-125-reallocate-existing-shares-between-fleets).
-It owns shared host resources (host budgets, heavy-run locks, and model hosts) and shared infrastructure: repository hygiene, seat watching, and the shared repository update relay.
+The quartermaster duties cover shared resources for fleets on one host, allocating threads, local lanes, and cloud budget shares under [R-FLEET-125](agent-fleet-requirements.md#r-fleet-125-reallocate-existing-shares-between-fleets).
+The admiral performs them itself unless a separate quartermaster is configured, the common case being one agent that is the admiral with no quartermaster block.
+The holder owns shared host resources (host budgets, heavy-run locks, and model hosts) and shared infrastructure: repository hygiene, seat watching, and the shared repository update relay.
 The admiral sets cross-fleet priorities, resolves competing objectives, reports status to the operator, and routes reported denials and refusals to the operator.
-With no quartermaster, the admiral covers those duties while keeping priorities and resource moves in separate records, as [Armada](armada.md) defines.
+Whoever holds the resource duties keeps priorities and resource moves in separate records, as [Armada](armada.md) defines.
 This tooling provides no cross-host messaging or cross-host relay (R-FLEET-146); fleets on different hosts use a native channel, issue board, webhook, or another method the user sets up.
-The quartermaster is itself an agent, so every general rule for agents in this specification applies to it.
+A configured quartermaster is itself an agent, so every general rule for agents in this specification applies to it.
 The reference [Quartermaster Interfaces](../../skills/agent-fleet/references/quartermaster-interfaces.md) holds the file formats and the interfaces of the tools built elsewhere.
 
 ### Routine Duties
@@ -697,10 +742,9 @@ The routine duties run as tools on timers, and the quartermaster only reads thei
 Timing is tool behavior: a systemd user timer fires the tool, the tool writes its result file under an XDG state path (for example `~/.local/state/quartermaster/pace.yaml`) and logs its start and finish, and a run that did not happen is logged as missed.
 The quartermaster wake instance (see Fleet Monitor Daemon) wakes the quartermaster on the duty schedule in policy and reports any result older than its `max_age_minutes`.
 
-- Budget pace check, hourly timer: for each pool, compare usage with the straight-line mark for the window, and flag over-pace and behind-pace pools against `quartermaster.budget.over_pace_percent` (default 5) and `behind_pace_percent` (default 15).
-  Each budget key is optional and takes its default when missing.
+- Budget pace check, hourly timer: for each pool, compare usage with the straight-line mark for the window, and flag over-pace and behind-pace pools against the top-level `budget.over_pace_percent` and `budget.behind_pace_percent` of [Budget Allowance Policy](#budget-allowance-policy).
   An over-pace result is escalated the same hour.
-  Pool-target changes up to `quartermaster.budget.small_adjustment_max_percent` (default 2) are the quartermaster's call; inter-fleet moves follow R-FLEET-125.
+  Pool-target changes up to `budget.small_adjustment_max_percent` are the quartermaster's call; inter-fleet moves follow R-FLEET-125.
 - Hygiene count, hourly timer: `repo-hygiene` per declared repository against `quartermaster.hygiene.branch_cap` and `worktree_cap`; the quartermaster flags an over-cap repository to its captain, and the captain deletes.
 - Seat watch: a timer re-arms `seat-watch` every 30 minutes, and it updates the hang watch within the same minute of a change.
 - Early-reset check, daily timer: look for pools that reset free or early, and report the same day.
@@ -788,6 +832,8 @@ Built in the agent-fleet skill, each a script in `skills/agent-fleet/scripts/` (
   It holds the fleet's instance lock, `~/.local/state/fleet-monitor/<fleet>/seat-watch.lock`, for the whole lease, taken without waiting through the same lock helper as the daemon's `daemon.lock`.
   A watcher that finds the lock held writes nothing, prints `Error: another seat-watch already watches fleet <fleet>; this one exits without watching (<reason>)` to standard error, and exits 3; it exits 0 after a lease and 1 on a bad fleet name or policy.
 - Hygiene counter, `repo-hygiene`: for each declared repository, counts branches with `git for-each-ref refs/heads` and worktrees with `git worktree list`, compares them with a cap (from `quartermaster.hygiene` in `--fleet` mode, default 20 each), and prints YAML with an over-cap flag, run from an hourly timer; it exits 0, 3 when a repository is over cap, or 1 when a count fails, and skips linked-worktree checkouts under `repos/`.
+  In a work root whose fleet configuration has a `meta` block, the repositories it counts are the children of [Inventory](meta-repos.md#inventory) instead of `repos/<name>/`, so a child's worktrees in any layout count against its cap; a child that is not initialized is a count that fails, with a pointer to the `sync` recipe.
+  The counter loads each work root's configuration with the `--fleet` name, and a configuration it cannot load is an error, exit 1.
   It is read-only, and kickoff's per-repo hygiene counts use the same library.
 - Event log writer, `event-log append`.
 - Hang watch: folded into the fleet-monitor daemon as described there, with the captain-keyed watch list and its writer, multi-captain instances through the `captains` list, miss handling, and batched wakes limited to one per captain per interval.
@@ -836,7 +882,7 @@ Traces To: R-FLEET-048, R-FLEET-050
 The daemon records an outcome check only for a delivered captain wake while the fleet is below its minimum and not full, or for a quartermaster or admiral duty wake.
 A fleet that reaches its minimum or becomes full clears its captain check without a miss.
 Captain checks live in `state.yaml` under `outcome_checks`; duty checks live separately under `quartermaster.outcome_checks` and `admiral.outcome_checks`, keyed by actor name.
-Each check retains its wake reason, wake time, due time, and applicable board digest across restarts, and an admiral covering several roles keeps their checks separate.
+Each check retains its wake reason, wake time, due time, and applicable board digest across restarts, and an admiral holding several duties keeps their checks separate.
 The window is the policy key `no_idle.outcome_window_minutes` (integer, minimum 1, default 10, optional, and the whole `no_idle` mapping is optional), and the due time is the wake time plus the window.
 All qualifying captain wakes share one ladder; quartermaster and admiral duties have independent ladders, recorded with reasons `duty` and `admiral-duty`.
 An acting captain whose name is the admiral skips self-escalation and reaches the operator directly on the second miss.
@@ -880,7 +926,7 @@ The check fails open toward flagged: an unknown `flag` value, an `over_cap` that
 
 The daemon never writes this form, so its own lines (`REVIEW-WAKE`, `CHECKED`, `MISS`, `METER`, `DEGRADED`, and the others) never count as a quartermaster's outcome.
 
-Because the check runs in the daemon and reads the board, herdr, the decision log, and the inbox, an admiral covering an absent quartermaster never judges its own misses.
+Because the check runs in the daemon and reads the board, herdr, the decision log, and the inbox, an admiral holding the quartermaster duties never judges its own misses.
 
 ### Wake Identity
 
@@ -981,7 +1027,7 @@ The quartermaster ladder, by miss count `n`:
 2. `n = 2`, or at any miss when the quartermaster's pane is hung or unreadable: alert the operator by writing an alert file to the quartermaster policy's `operator_inbox`, the existing operator path, and by running `urgent_push` only where the policy already uses it for a real emergency.
    The alert names the quartermaster, the duty wake id, and the miss count, and no decision-log card is opened for it.
    Every operator alert file carries a key, as `Key: <key>` on its first line and in its file name, which is the key with each `:` replaced by `_`, then `_<episode start stamp>.md` (a colon-free UTC stamp such as `20261212T100000Z`); the quartermaster's key is `quartermaster-alert:<quartermaster name>:<episode start stamp>`, and its `NOTIFY` lines use that key.
-   Strategic duty alerts use `admiral-alert:<admiral name>:<episode start stamp>` instead, so simultaneous resource and strategic alerts from a covering admiral keep separate files.
+   Strategic duty alerts use `admiral-alert:<admiral name>:<episode start stamp>` instead, so simultaneous resource and strategic alerts from an admiral holding both duties keep separate files.
    The daemon writes one alert file per escalation episode, from the miss that reaches the operator until the next counted `OUTCOME` line, and not one per window.
 
 A quartermaster pane hung or unreadable for one outcome window with no outcome check open, because no duty wake has been delivered yet, takes the operator rung too.
@@ -1058,11 +1104,12 @@ The inbox is not inferred from the layout or from running agents.
 The top-level `quartermaster` object identifies the resource agent.
 The top-level `admiral` object identifies the strategic agent and requires `name`, `inbox`, `operator_inbox`, and `urgent_push`; it also accepts `work_area`, `workspace_id`, `worker_workspace_id`, and `workspace_label`.
 When `captains` is empty, the first three optional location fields become required to derive the admiral's acting-captain entry.
-When both roles are configured, their agent names differ.
-Resource authority resolves to `quartermaster.name`, then the one quartermaster name shared by the captain entries, then the configured admiral when no quartermaster is named.
+The admiral block also accepts `hygiene` and `event_log`, so one agent can be the admiral with no quartermaster block; these settings are read from the quartermaster block when one is configured, and key paths written `quartermaster.<key>` in this specification mean that block.
+When a quartermaster is configured, it is a different agent from the admiral; a policy naming one agent for both is refused with `$.admiral.name: omit quartermaster; the admiral covers its duties`.
+Resource authority resolves to `quartermaster.name` when set, then the one quartermaster name shared by the captain entries, else the configured admiral, which is the default.
 An explicit legacy `quartermaster_captain` designation remains accepted, but a lone captain has no implicit resource authority.
-An admiral covering timed quartermaster duties uses its own identity, with resource-duty state kept separately under `quartermaster` in daemon state.
-With no quartermaster, the admiral covers backend registry changes, non-money grants, and timed infrastructure checks, keeping priorities and resource moves in separate records.
+An admiral holding timed quartermaster duties uses its own identity, with resource-duty state kept separately under `quartermaster` in daemon state.
+Unless a quartermaster is configured, the admiral holds backend registry changes, non-money grants, and timed infrastructure checks, keeping priorities and resource moves in separate records.
 With no captain, the admiral acts as captain for that fleet.
 With neither quartermaster nor admiral, allocations stay configured, nothing is redistributed, and requests go to the operator.
 No authority is inferred from the number of configured fleets or running seats.
@@ -1081,10 +1128,14 @@ They moved there from this section to keep this document within the repository l
 
 Traces To: R-FLEET-056, R-FLEET-057, R-FLEET-058, R-FLEET-059, R-FLEET-098, R-FLEET-099
 
-The policy key `budget` is an optional mapping holding the shared budget settings and the pools.
+The policy key `budget` is an optional mapping holding the fleet budget: the fleet's budget settings and its pools.
+It is the one home of every budget setting; no role block holds one.
+A policy that still has a `budget` mapping under `admiral` or `quartermaster` fails validation with an error naming that key and the top-level `budget` keys to move its values to, so a non-default value is never dropped without notice.
 Its keys are:
 
-- `over_pace_percent`: integer, minimum 0, default 5; the points above the mark at which a pool counts as flagged over pace for the gate, the same value the pace check uses.
+- `over_pace_percent`: integer, minimum 0, default 5; the points above the mark at which a pool counts as flagged over pace, read by both the notional-work gate and the budget pace check.
+- `behind_pace_percent`: integer, minimum 0, default 15; the points below the mark at which the budget pace check flags a pool behind pace.
+- `small_adjustment_max_percent`: integer, minimum 0, default 2; a change to a pool's target up to this many points is the quartermaster's call, and a larger change, money, and hard caps go to the operator.
 - `quiet_hours`: mapping, optional, with `start` and `end` as local `HH:MM` strings; an overnight or quiet-hours window in which no notional work opens without a grant.
 - `pools`: list; each entry a mapping with:
   - `name`: string, required, unique, matching `[a-z][a-z0-9_-]{0,31}`; the pool's name.
@@ -1102,7 +1153,7 @@ Its keys are:
 
 `fleet-monitor-policy set` refuses a `fleet_override` that raises the allowance: a `reserve_percent` or `burn_check_minutes` below the allowance's, a `reset_eve_hours` above it, or a `cheap_models` entry the allowance does not list.
 The effective allowance is each key's more restrictive value, and a fleet override on a pool with no allowance is invalid.
-Only the operator changes `allowance` keys; the quartermaster, an admiral covering an absent quartermaster, and the captain's small calls never do (R-FLEET-051).
+Only the operator changes `allowance` keys; the admiral (or a configured quartermaster) and the captain's small calls never do (R-FLEET-051).
 
 A grant is an entry of `budget.grants`, a list in the policy, and never a decision-log card.
 Each entry is a mapping with:
@@ -1125,25 +1176,25 @@ Each `grant add` and `grant remove` appends one line to the fleet event log thro
 The guard decides who may run `grant add` and `grant remove`, in this order, and money stays the operator's, so a pool with `money: true` skips step 3 and refuses every pane caller:
 
 1. A caller whose `HERDR_PANE_ID` is unset or empty is outside herdr, which is the operator, and is allowed.
-2. Resolve the quartermaster role holder by [Optional Hierarchy and Role Resolution](#optional-hierarchy-and-role-resolution), including the admiral fallback; with no holder or several conflicting names, no pane caller is allowed.
+2. Resolve the quartermaster role holder by [Optional Hierarchy and Role Resolution](#optional-hierarchy-and-role-resolution), which defaults to the admiral; with no holder or several conflicting names, no pane caller is allowed.
 3. Match the quartermaster role holder against the live `herdr agent list` names without regard to case; reject multiple matches and name their conflicting spellings.
    A caller whose `HERDR_PANE_ID` equals the matched pane exactly is allowed; pane IDs remain case-sensitive.
    When herdr cannot be reached or the name is not a live seat, the guard cannot confirm the seat and refuses.
-4. Any other caller is refused with exit code `1` and the message `budget decisions belong to the quartermaster (<name>)`, where `<name>` is the quartermaster's name, or `the operator` when there is none.
+4. Any other caller is refused with exit code `1` and the message `budget decisions belong to the admiral or configured quartermaster (<name>)`, where `<name>` is the role holder's name, or `the operator` when there is none.
 
 The guard is a protection against mistakes and overreach and not a security boundary: every caller runs as the same Unix user, and a caller can set `HERDR_PANE_ID` to anything.
 It is the same kind of check as the `HERDR_ENV` guard of the safe-send gate.
 
 When the gate denies a seat for lack of a grant, its output also carries `grant_command`, the exact command with the pool filled in and `<AMOUNT>` and `<TIME>` for the captain to fill with what it asks for.
-The captain sends the quartermaster the seat, pool, reason, and command under [Safe-Send Integration](#safe-send-integration), and opens no decision card.
-The quartermaster decides, and when the existing rules send the decision to the operator, such as money, the quartermaster sends it to the admiral for operator routing, and the operator runs the command outside herdr.
-A captain with no quartermaster requests the resource from its admiral; with neither configured, it takes the operator rung.
+The captain sends the admiral (or a configured quartermaster) the seat, pool, reason, and command under [Safe-Send Integration](#safe-send-integration), and opens no decision card.
+The role holder decides, and when the existing rules send the decision to the operator, such as money, it routes the decision to the operator through the admiral, and the operator runs the command outside herdr.
+With neither an admiral nor a quartermaster configured, it takes the operator rung.
 
 ### Meter Reader
 
 Traces To: R-FLEET-059
 
-One meter reader, `skills/agent-fleet/scripts/meter_reader.py` (called `meter-read` here), is shared by the gate, the budget pace check, and an admiral covering an absent quartermaster.
+One meter reader, `skills/agent-fleet/scripts/meter_reader.py` (called `meter-read` here), is shared by the gate, the budget pace check, and the admiral (or a configured quartermaster).
 It is Python with the standard library only, like the other fleet tools, and its logic lives in a package with the `_lib` suffix.
 
 `meter-read --fleet <name> <pool>` reads the pool's `budget.pools[]` entry and runs its `meter.command` as an argv list, with no shell, killing the command and everything it started after `meter.timeout_seconds`.
@@ -1160,7 +1211,7 @@ It exits 0 for `ok`, 3 for `unreadable`, and 1 for a bad fleet, pool, or policy.
 
 A reading is unreadable when the command exits non-zero, times out, prints invalid YAML, omits a key, or reports a value out of range.
 The most recent `METER` line for the pool older than the pool's `meter.max_age_seconds` is stale and is treated as unreadable, and so is a pool with no `METER` line, such as after a rotation.
-The gate and an admiral covering an absent quartermaster run `meter-read` at decision time, so they do not act on an old line; the `METER` lines are an audit trail and not a cache, and the budget pace check and an external budget ledger can read the same lines later.
+The gate and the admiral (or a configured quartermaster) run `meter-read` at decision time, so they do not act on an old line; the `METER` lines are an audit trail and not a cache, and the budget pace check and an external budget ledger can read the same lines later.
 
 The mark is the straight line from `window_start` to `resets_at`: `mark = 100 * (now - window_start) / (resets_at - window_start)`, limited to 0 through 100.
 The budget pace check and the gate both take the mark from one shared function, and neither projects from a rate over a short interval, since meters move in whole-percent steps.
@@ -1239,8 +1290,8 @@ Each decision below records the operator's answer from the review that settled i
 - Operator budgets let cloud seats run notional work: an allowance on each budget pool, with a reserve, a pace gate, a reset-eve window, cheap models, and a burn check, widened by a grant and only lowered by a fleet override (Budget Allowance Policy, Notional Work Gate).
   Money pools, a pool whose meter cannot be read or reads stale, and an overnight burst with no one watching run only under a grant.
   Meters move in whole-percent steps, so pace decisions use the window's straight-line mark and not the hourly rate (Meter Reader).
-- The optional hierarchy follows [Armada](armada.md): the admiral covers an absent quartermaster or captain, and resources stay configured when neither resource role nor fallback exists.
-  A quartermaster's own missed duties still end with the operator (Escalation Ladder).
+- The optional hierarchy follows [Armada](armada.md): the admiral holds the quartermaster duties unless a separate quartermaster is configured and acts as captain for a fleet with none, and resources stay configured when there is neither admiral nor quartermaster.
+  The resource-duty holder's own missed duties still end with the operator (Escalation Ladder).
 
 The operator settled these conflicts with the earlier requirements and specification before the promotion:
 
@@ -1250,11 +1301,11 @@ The operator settled these conflicts with the earlier requirements and specifica
 - The pace gate and the pace check use one straight-line mark.
   The hourly check keeps flagging pools, and the gate, read at each wake, stops notional work at the day mark minus the reserve and as soon as the pool is flagged over pace.
 - The 2 percent small-adjustment rule covers a pool's own target, not inter-fleet shares (R-FLEET-125).
-  Allowances, reserves, and reset-eve windows are operator settings that neither a quartermaster nor an admiral covering an absent quartermaster changes, and a fleet override may only lower them; a grant is made only by the quartermaster or the operator.
+  Allowances, reserves, and reset-eve windows are operator settings that neither the admiral nor a configured quartermaster changes, and a fleet override may only lower them; a grant is made only by the admiral (or a configured quartermaster) or the operator.
 - A grant lives in the policy and not in the decision log, because the operator ruled the decision log is not the place for budget tracking; it records who made it instead of citing a ruling.
-- The earlier single-fleet captain-as-quartermaster fallback is superseded by the admiral fallback in R-FLEET-146 and [Armada](armada.md).
+- The earlier single-fleet captain-as-quartermaster fallback is superseded by the admiral's resource duties in R-FLEET-146 and [Armada](armada.md).
 - `fleet-monitor-policy` is the short name for `fleet_monitor_policy.py`, so the tool name is not a conflict.
-- One small meter reader lives inside the skill: each budget pool in the policy names the command that prints its usage, the reader runs it within a timeout and records the reading with a timestamp, and the gate, the pace check, and an admiral covering an absent quartermaster share it.
+- One small meter reader lives inside the skill: each budget pool in the policy names the command that prints its usage, the reader runs it within a timeout and records the reading with a timestamp, and the gate, the pace check, and the admiral (or a configured quartermaster) share it.
   A failed command, or a reading older than a configured age, counts as unreadable, meaning no notional work on that pool, and the external budget ledger MAY read the same output later (Meter Reader).
 
 ## Board and State Writes

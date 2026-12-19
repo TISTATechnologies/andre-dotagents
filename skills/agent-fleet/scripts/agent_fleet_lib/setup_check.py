@@ -18,10 +18,11 @@ from .setup_files import check_homes, check_inboxes, check_meta, check_work_root
 from .setup_layout import find_work_root, layout_for
 from .setup_records import check_decision_log, check_task_board, check_work_log
 from .setup_report import Report
+from .setup_skills import check_skills_sync
 
 EXIT_STEPS = 3
 AREAS = ("herdr", "agent-clis", "names", "config", "work-root", "agent-homes", "inboxes", "task-board",
-         "decision-log", "work-log", "daemon", "meta", "envoy")
+         "decision-log", "work-log", "daemon", "skills-sync", "meta", "envoy")
 
 
 @dataclass
@@ -37,6 +38,7 @@ class Io:
     out: TextIO
     err: TextIO
     git_run: Run = default_run
+    skills_checkout: Path | None = None
 
 
 def build_parser() -> cli_tolerance.TolerantParser:
@@ -48,6 +50,7 @@ def build_parser() -> cli_tolerance.TolerantParser:
     parser.add_argument("--config", help="Fleet configuration file (default: $AGENT_FLEET_CONFIG, else found)")
     parser.add_argument("--fleet", help="Fleet name (default: $FLEET_MONITOR_FLEET)")
     parser.add_argument("--dry-run", action="store_true", help="Create nothing; report each safe fix as would-create")
+    cli_tolerance.output.add_output_switches(parser)
     return parser
 
 
@@ -82,10 +85,13 @@ def run(args: object, io: Io) -> int:
     check_decision_log(layout, io.env, report)
     check_work_log(layout, report)
     check_daemon(io.system, io.unit_run, settings.fleet, report)
+    if io.skills_checkout is not None:
+        check_skills_sync(settings.setup, io.skills_checkout, io.system, io.env, report)
     check_meta(layout, settings, report, Git(io.git_run))
     check_envoy(settings, report)
     report.items.sort(key=lambda entry: AREAS.index(entry["area"]))
-    report.write(io.out, {"fleet": settings.fleet, "work_root": str(work_root)})
+    text = report.write({"fleet": settings.fleet, "work_root": str(work_root)}, args.all)
+    cli_tolerance.output.emit(text, io.out, io.err, "fleet_setup_check.py", io.env)
     return EXIT_STEPS if report.has_findings() else 0
 
 

@@ -86,6 +86,26 @@ class PolicyCliTests(CliCase):
         self.assertIn("no value", self.cli("get", "captains.7.name")[2])
         self.assertIn("unknown policy key", self.cli("get", "captains.0.colour")[2])
 
+    def test_a_new_index_on_any_list_adds_an_item_of_that_list(self) -> None:
+        self.seed()
+        duty = ("schedule.duties.0.name", "hygiene-count", "schedule.duties.0.every_minutes", "60",
+                "schedule.duties.0.result_file", "hygiene.yaml", "schedule.duties.0.max_age_minutes", "90")
+        self.assertEqual(self.cli("set", *duty)[0], 0)
+        self.assertEqual(self.cli("get", "schedule.duties.0.every_minutes")[1], "60\n")
+        self.assertEqual(self.cli("set", "schedule.duties.1.name", "status-note", "schedule.duties.1.at",
+                                  "09:00,17:00", "schedule.duties.1.result_file", "status.yaml",
+                                  "schedule.duties.1.max_age_minutes", "600")[0], 0)
+        self.assertEqual(self.cli("get", "schedule.duties.1.at")[1], "- '09:00'\n- '17:00'\n")
+        self.assertIn("name: status-note", self.cli("get", "schedule.duties.1")[1])
+
+    def test_a_new_list_item_missing_a_required_field_is_refused(self) -> None:
+        self.seed()
+        code, _, err = self.cli("set", "schedule.duties.0.name", "hygiene-count")
+        self.assertEqual(code, 1)
+        self.assertIn("result_file", err)
+        self.assertIn("no value", self.cli("get", "schedule.duties.0.name")[2])
+        self.assertIn("past the end", self.cli("set", "schedule.duties.3.name", "x")[2])
+
     def test_a_new_captain_is_seeded_with_an_unused_name_and_workspace(self) -> None:
         self.seed()
         self.cli("set", "captains.0.worker_workspace_id", "w2")
@@ -164,6 +184,80 @@ class PolicyCliTests(CliCase):
         self.assertIn("must be set together", err)
         self.assertEqual(path.read_text(encoding="utf-8"), before)
         self.assertEqual(self.cli("get", "tick_seconds")[1], "600\n")
+
+    def test_unset_removes_a_setting_back_to_its_default(self) -> None:
+        """R-FLEET-177: unset removes a key in a validated write and the schema default applies again."""
+        self.seed()
+        self.cli("set", "hang_watch.miss_ticks", "5")
+        code, out, err = self.cli("unset", "hang_watch.miss_ticks")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out, f"unset hang_watch.miss_ticks in {self.dir / 'policy.yaml'}\n")
+        self.assertEqual(self.cli("get", "hang_watch.miss_ticks")[0], 1)
+        self.assertNotIn("miss_ticks", (self.dir / "policy.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(self.cli("check")[0], 0)
+
+    def test_unset_removes_a_section_and_a_list_item(self) -> None:
+        self.seed()
+        self.cli("set", "captains.1.work_area", str(self.home / "second"))
+        self.cli("set", "prompt.header", "hello")
+        self.assertEqual(self.cli("unset", "prompt", "captains.0")[0], 0)
+        text = (self.dir / "policy.yaml").read_text(encoding="utf-8")
+        self.assertNotIn("hello", text)
+        self.assertEqual(self.cli("get", "captains.0.work_area")[1], f"{self.home / 'second'}\n")
+        self.assertEqual(self.cli("get", "captains.1")[0], 1)
+
+    def test_unset_removes_a_quartermaster_pair_named_together(self) -> None:
+        self.seed()
+        self.cli("set", "captains.0.quartermaster", "coord", "captains.0.quartermaster_inbox", "/srv/coord")
+        path = self.dir / "policy.yaml"
+        before = path.read_text(encoding="utf-8")
+        code, _, err = self.cli("unset", "captains.0.quartermaster")
+        self.assertEqual(code, 1)
+        self.assertTrue(err.startswith("Error: "), err)
+        self.assertIn("must be set together", err)
+        self.assertEqual(path.read_text(encoding="utf-8"), before)
+        self.assertEqual(self.cli("unset", "captains.0.quartermaster", "captains.0.quartermaster_inbox")[0], 0)
+        self.assertNotIn("quartermaster", path.read_text(encoding="utf-8"))
+
+    def test_unset_refuses_required_unknown_and_invalid_keys_without_writing(self) -> None:
+        self.seed()
+        path = self.dir / "policy.yaml"
+        before = path.read_text(encoding="utf-8")
+        for key, message in (("tick_seconds", "tick_seconds is required"),
+                             ("captains.0.inbox", "captains.0.inbox is required"),
+                             ("captains", "captains is required"),
+                             ("captains.0", "at least one captain is required"),
+                             ("no_such_key", "unknown policy key"),
+                             ("budget.grants", "written only by")):
+            code, out, err = self.cli("unset", key)
+            self.assertEqual((code, out), (1, ""), key)
+            self.assertTrue(err.startswith("Error: ") and message in err, (key, err))
+            self.assertEqual(path.read_text(encoding="utf-8"), before, key)
+
+    def test_unset_refuses_an_operator_only_key_from_a_pane(self) -> None:
+        self.seed()
+        self.env["HERDR_PANE_ID"] = "p1"
+        code, _, err = self.cli("unset", "budget.quiet_hours")
+        self.assertEqual(code, 1)
+        self.assertIn("operator-only", err)
+
+    def test_unset_of_an_absent_key_changes_nothing(self) -> None:
+        self.assertEqual(self.cli("unset", "notify.urgency"),
+                         (0, f"notify.urgency is not set in {self.dir / 'policy.yaml'}\n", ""))
+        self.assertFalse((self.dir / "policy.yaml").exists())
+        self.seed()
+        path = self.dir / "policy.yaml"
+        before = path.read_text(encoding="utf-8")
+        for key in ("notify.urgency", "captains.5", "quartermaster", "captains.3.name"):
+            self.assertEqual(self.cli("unset", key)[0], 0, key)
+        self.assertEqual(path.read_text(encoding="utf-8"), before)
+
+    def test_unset_command_name_is_folded(self) -> None:
+        self.seed()
+        self.cli("set", "prompt.header", "hello")
+        code, _, err = self.cli("--fleet", "alpha", "UNSET", "prompt.header")
+        self.assertEqual((code, err), (0, "Note: read UNSET as command unset\n"))
+        self.assertNotIn("hello", (self.dir / "policy.yaml").read_text(encoding="utf-8"))
 
     def test_show_prompt_and_missing_policy(self) -> None:
         code, _, err = self.cli("show")
@@ -323,8 +417,6 @@ class PolicyFunctionTests(unittest.TestCase):
 
     def test_quartermaster_and_schedule_rules(self) -> None:
         quartermaster = {"name": "coord", "inbox": "/i", "operator_inbox": "/o", "urgent_push": [],
-                         "budget": {"over_pace_percent": 10, "behind_pace_percent": 20,
-                                    "small_adjustment_max_percent": 5},
                          "hygiene": {"branch_cap": 20, "worktree_cap": 20}}
         schedule = {"quiet_hours": {"start": "22:00", "end": "07:00"},
                     "duties": [{"name": "hygiene-count", "every_minutes": 60, "result_file": "h.yaml",
@@ -332,19 +424,28 @@ class PolicyFunctionTests(unittest.TestCase):
                                {"name": "status-note", "at": ["09:00", "13:00", "18:00"], "result_file": "s.yaml",
                                 "max_age_minutes": 600}]}
         self.assertEqual(policy.policy_errors(self.valid(quartermaster=quartermaster, schedule=schedule)), [])
-        no_budget = {**quartermaster}
-        del no_budget["budget"]
-        self.assertEqual(policy.policy_errors(self.valid(quartermaster=no_budget)), [])
-        partial = {**quartermaster, "budget": {"behind_pace_percent": 30}}
-        self.assertEqual(policy.policy_errors(self.valid(quartermaster=partial)), [])
-        negative = {**quartermaster, "budget": {"over_pace_percent": -1}}
-        self.assertTrue(policy.policy_errors(self.valid(quartermaster=negative)))
+        fleet_budget = {"over_pace_percent": 10, "behind_pace_percent": 20, "small_adjustment_max_percent": 5}
+        self.assertEqual(policy.policy_errors(self.valid(quartermaster=quartermaster, budget=fleet_budget)), [])
+        self.assertTrue(policy.policy_errors(self.valid(budget={"behind_pace_percent": -1})))
         bad = {**quartermaster, "name": "bad coord", "inbox": "rel"}
         self.assertEqual(len(policy.policy_errors(self.valid(quartermaster=bad))), 2)
         bad_schedule = {"quiet_hours": {"start": "25:00", "end": "07:00"},
                         "duties": [{"name": "x", "result_file": "r", "max_age_minutes": 1, "at": ["9am"]},
                                    {"name": "y", "result_file": "r", "max_age_minutes": 1}]}
         self.assertEqual(len(policy.policy_errors(self.valid(schedule=bad_schedule))), 3)
+
+    def test_role_level_budget_is_refused_and_names_the_fleet_budget(self) -> None:
+        quartermaster = {"name": "coord", "inbox": "/i", "operator_inbox": "/o", "urgent_push": [],
+                         "hygiene": {"branch_cap": 20, "worktree_cap": 20}}
+        admiral = {"name": "adm", "inbox": "/a", "operator_inbox": "/o", "urgent_push": [],
+                   "hygiene": {"branch_cap": 20, "worktree_cap": 20}}
+        for role, block in (("quartermaster", quartermaster), ("admiral", admiral)):
+            with self.subTest(role=role):
+                old = {**block, "budget": {"behind_pace_percent": 30}}
+                self.assertEqual(policy.policy_errors(self.valid(**{role: old})),
+                                 [f"$.{role}.budget: budget settings moved to the top-level budget; set "
+                                  "budget.over_pace_percent, budget.behind_pace_percent, and "
+                                  "budget.small_adjustment_max_percent there and remove this key"])
 
     def test_prompt_section_is_optional_and_accepts_empty_strings(self) -> None:
         self.assertEqual(policy.policy_errors(self.valid(prompt={"header": "", "verify_line": ""})), [])
@@ -363,7 +464,8 @@ class PolicyFunctionTests(unittest.TestCase):
         self.assertEqual(filled["hang_watch"]["miss_ticks"], 3)
         self.assertEqual(filled["no_idle"], {"outcome_window_minutes": 10, "missing_captain_refire_hours": 4})
         self.assertEqual(filled["notify"]["notes"]["urgent"], {"per_sender_seconds": 900, "quiet_hours": "send"})
-        self.assertEqual(filled["budget"], {"over_pace_percent": 5})
+        self.assertEqual(filled["budget"], {"over_pace_percent": 5, "behind_pace_percent": 15,
+                                            "small_adjustment_max_percent": 2})
         self.assertNotIn("quartermaster", filled)
         self.assertNotIn("schedule", filled)
         kept = policy.require_valid(self.valid(backups={"keep": 4}), "test")

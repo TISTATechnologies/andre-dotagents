@@ -2,14 +2,14 @@
 
 ## Overview
 
-This specification defines the host-wide backend registry for local and cloud backends, the `fleet_backends.py` management tool, agent backend classification, the review-wake backend section, the cross-fleet capacity view, and host-scoped resource authority and admiral fallback.
+This specification defines the host-wide backend registry for local and cloud backends, the `fleet_backends.py` management tool, agent backend classification, the review-wake backend section, the cross-fleet capacity view, and host-scoped resource authority held by the admiral unless a separate quartermaster is configured.
 It builds on the `agents` map of [Fleet Configuration](fleet-config.md) and the daemon and quartermaster contracts of [Agent Fleet Coordination](agent-fleet.md).
 The backend registry, local inference classification, visibility rules, and review-wake backend section moved here from [Agent Fleet Coordination](agent-fleet.md) to keep that document within the repository line limit.
 Every requirement traced here lives in [Agent Fleet Coordination Requirements](agent-fleet-requirements.md).
 
 ## Backend Registry
 
-Traces To: R-FLEET-052, R-FLEET-053, R-FLEET-140, R-FLEET-141
+Traces To: R-FLEET-052, R-FLEET-053, R-FLEET-140, R-FLEET-141, R-FLEET-176
 
 The backend registry is a plain YAML file shared by all fleets on one host, located at `$XDG_CONFIG_HOME/agent-fleet/backends.yaml` (or `~/.config/agent-fleet/backends.yaml` when `XDG_CONFIG_HOME` is unset), in the folder of [Fleet Configuration Folder](config-paths.md), by default, unless overridden by `backends.registry` in a fleet's policy.
 When a mutating `fleet_backends.py` command (`add`, `set`, `unset`, `limit`, `remove`) runs without `--fleet` and without `--registry`, it resolves every configured fleet on the host through `backends.registry_path`, with an omitted `backends.registry` resolving to the host default.
@@ -77,7 +77,8 @@ The file has one top-level key, `backends`, a list with one entry per backend an
 - `lane_limits`: list, optional; each entry a mapping with:
   - `holder`: string, required; a fleet name or host name that shares the backend.
   - `lanes`: integer, required, minimum 0; the holder's limit.
-  - `ruling`: string, required; the operator ruling behind the limit, as `<log-id>:<number>`; quartermaster moves cite a standing ruling recorded with `--evidence` in the quartermaster's private decision log.
+  - `ruling`: string, required; the ruling behind the limit, as `<log-id>:<number>` in the quartermaster's or admiral's decision log, or in the fleet's own log when its captain acts as quartermaster.
+    The registry is the quartermaster's operating record, not a fleet work product, so it may name the ruling (R-FLEET-176).
 
 The schema and validator enforce that `lane_limits` holders are unique within a backend, that `type` governs the required and refused keys, and that `notes` is at most 500 characters.
 The sum of `lane_limits` is not required to equal `lanes`, since limits are visibility only.
@@ -205,7 +206,7 @@ The daemon leaves `work-pending` and `backlog-review` out of a tick's reasons wh
 
 ## Backend Registry Tool
 
-Traces To: R-FLEET-142, R-FLEET-143
+Traces To: R-FLEET-142, R-FLEET-143, R-FLEET-176
 
 `skills/agent-fleet/scripts/fleet_backends.py` is the one command-line tool for the backend registry, in the style of `fleet_agents.py`.
 It replaces the `fleet_monitor_policy.py backends` subcommands, which are removed with no alias.
@@ -233,18 +234,18 @@ The tool supports these subcommands:
 
 Every command other than `add`, `list`, `validate`, and `usage` refuses an unknown backend name and lists the known names.
 Each mutating command validates the resulting document before an atomic write under the shared lock, so an invalid change leaves the file untouched, and preserves comments and untouched keys.
-Each mutation appends an event to the event log with the old and new values, omitting endpoints so private addresses never enter the log.
+Each mutation appends an event to the event log of the `--fleet` fleet, else of the first configured fleet whose policy has an admiral or quartermaster, with the old and new values and any `--ruling` it applied, omitting endpoints so private addresses never enter the log (R-FLEET-176).
 
 ### Caller Guard and Rulings
 
 Anyone may run the read commands (`list`, `show`, `validate`, `usage`).
-Only the quartermaster, the admiral covering an absent quartermaster, or the operator may run a mutating command (`add`, `set`, `unset`, `limit`, `remove`).
+Only the admiral (or a configured quartermaster), or the operator, may run a mutating command (`add`, `set`, `unset`, `limit`, `remove`).
 The tool checks the caller by `HERDR_PANE_ID` against live herdr state, following the same guard pattern as budget grants (R-FLEET-098):
 
 1. A caller with `HERDR_PANE_ID` unset or empty is outside herdr, which is the operator, and is allowed.
-2. Otherwise, the tool resolves the host's quartermaster role holder (the configured quartermaster, or the admiral covering an absent quartermaster under [Host-Scoped Coordination and Admiral Fallback](#host-scoped-coordination-and-admiral-fallback)).
+2. Otherwise, the tool resolves the host's quartermaster role holder (the admiral, or a configured quartermaster, under [Host-Scoped Coordination and Admiral Resource Duties](#host-scoped-coordination-and-admiral-resource-duties)).
    If the caller's `HERDR_PANE_ID` matches that live seat's pane, the caller is allowed.
-3. Any other caller is refused with a non-zero exit code naming the quartermaster role holder (or `the operator` when there is none).
+3. Any other caller is refused with a non-zero exit code and the message `backend registry changes belong to the admiral or configured quartermaster (<name>)`, naming the role holder (or `the operator` when there is none).
 
 The quartermaster role changes `status`, `notes`, and `lane_limits` within `lanes` on its own call, with limit moves under R-FLEET-125.
 Adding or removing a backend and changing `lanes` follow the operator's word, so `add`, `remove`, and `set NAME lanes` require `--ruling LOG:N` when the caller is not the operator.
@@ -288,14 +289,14 @@ backends:
 
 The quartermaster runs `usage` before moving allocation under R-FLEET-125, and a captain may run it at any time.
 
-## Host-Scoped Coordination and Admiral Fallback
+## Host-Scoped Coordination and Admiral Resource Duties
 
 Traces To: R-FLEET-030, R-FLEET-051, R-FLEET-098, R-FLEET-146
 
 Resource tooling covers fleets on one host and provides no cross-host messaging or relay.
 Fleets on different hosts communicate through a channel the user sets up, as [Armada](armada.md) describes.
-The configured quartermaster holds shared-resource authority.
-With no quartermaster, the configured admiral covers its duties, including non-money grants, registry changes, and reading timed infrastructure check results, while keeping resource moves separate from strategic priorities.
+The configured admiral holds shared-resource authority unless a separate quartermaster is configured, which then holds it.
+That authority covers non-money grants, registry changes, and reading timed infrastructure check results, while keeping resource moves separate from strategic priorities.
 Tools accept the admiral's pane for those duties and record that agent's actual role.
 The number of configured fleets grants no implicit authority to a captain.
 With neither quartermaster nor admiral, shared allocations stay configured, nothing is redistributed, and requests go to the operator.
@@ -315,7 +316,7 @@ Unit and functional tests cover this contract:
 - Dispatch-wake tests cover the exact reminder, spare and unknown values, unavailable and over-limit backends, unused limited backends, the working-agent minimum line with and without backend lines, the default of 1, preserved configured values, and no-idle wording in wakes, kickoff, and the example.
 - Review-wake tests cover local and cloud backend lines, `agents` wording, `OVER LIMIT`, `unassigned` agents, omitted `notes`, and Ollama's `load unknown (<n> models loaded)` wording.
 - `usage` tests cover multi-fleet capacity output with a fake herdr, `--fleet` filtering, `ready_tasks`, and `unknown` reporting for unreadable boards, herdr, and registries.
-- Role-resolution tests cover a configured quartermaster, an admiral covering an absent quartermaster, no resource authority, grants, registry mutation guards, wakes, and `fleet_monitor_policy.py check`.
+- Role-resolution tests cover an admiral holding the quartermaster duties, a configured quartermaster, an admiral-only policy with resource settings, no resource authority, grants, registry mutation guards, wakes, and `fleet_monitor_policy.py check`.
 
 ## Traceability
 
