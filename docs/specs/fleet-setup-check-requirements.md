@@ -43,3 +43,15 @@ Peers of a worker lane SHALL keep the lane folders of the peer agents proposal.
 ### R-SETUP-008: Skills Checkout Sync
 
 Fleet setup SHALL ask the operator whether and how to keep the skills checkout current with its upstream or private fork, and SHALL record the answer.
+
+### R-SETUP-009: Skills Checkout Sync Target
+
+The skills checkout sync SHALL follow the private fork setting when one is set, else the upstream of a checked-out branch other than `main`, else upstream `main`.
+When it follows a branch's upstream, it SHALL say so in a `Note:` line that names how to make that target explicit.
+When it falls back to upstream `main` while another branch is checked out, its behind count SHALL warn that the count may not reflect that branch, and a refused pull SHALL name both switching to `main` and the private fork setting as remedies.
+The behind count SHALL always name the ref it compared against.
+
+### R-SETUP-010: Seats Scoped to the Fleet
+
+On a herdr server that several fleets share, the check SHALL list as this fleet's only the unconfigured seats in the fleet's resolved workspaces, and SHALL count the seats in other workspaces in one line instead of attributing them to the fleet.
+When no workspace is resolved, the check SHALL group the seats by workspace and ask, as a setup step, which workspace is this fleet's.

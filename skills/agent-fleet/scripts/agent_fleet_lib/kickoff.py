@@ -202,7 +202,7 @@ def evergreen_section(ctx: Context, tasks: list[dict] | None) -> dict:
     """Return the captain's procedure, the pool command and count, and the raw-herdr audit; the captain only."""
     pool = [task for task in tasks or [] if board.is_unstarted_pool(task)]
     return {"procedure": CAPTAIN_PROCEDURE, "pool": f"{TODOS_CLI} list unassigned --tag pool --file {ctx.board}",
-            "pool_unstarted": len(pool), "audit": raw_herdr_hits(ctx.config, ctx.event_log)}
+            "pool_unstarted": len(pool), "audit": raw_herdr_hits(ctx.config, ctx.event_log, ctx.notes)}
 
 
 def decision_log_section(ctx: Context) -> dict | None:
@@ -222,6 +222,9 @@ def skills_checkout_section(ctx: Context, checkout: Path) -> dict:
         return section
     goal = skills_sync.target(ctx.git, checkout)
     section["target"] = goal.ref
+    for line in (goal.note, goal.warning):
+        if line and ctx.notes:
+            print(line, file=ctx.notes)
     if answer == "kickoff" and ctx.agent.casefold() == ctx.captain_name.casefold():
         try:
             section["pull"] = skills_sync.pull(ctx.git, checkout)
