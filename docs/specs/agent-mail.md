@@ -147,7 +147,8 @@ It then sends `REPORT: <path>` with the path the send path returned, in place of
 The old `<date>-<sender>-<topic>.md` name carried a topic, which would become the subject; `herdr_send.py` has no topic, so these messages have no subject.
 The pointer's header is checked before the file is written, so a send the header rules refuse, such as `--no-header`, leaves no file.
 A prompt repeated within the [Retried Commands](cli-tolerance.md#retried-commands) window, with the same content, resolved sender identity, and resolved recipient identity, and without `--again`, reuses the earlier file and its saved message instead of writing and delivering again; the saved message keeps a digest of the content and its pointer for this check.
-A long message is refused, with nothing sent or written, when its sender identity cannot be resolved from `--from` or the pane-derived default, when the target's fleet inbox cannot be resolved, when the agent-fleet skill is missing, or when the send path refuses the names.
+A long message is refused, with nothing sent or written, when its sender identity cannot be resolved from `--from` or the pane-derived default, when the agent-fleet skill is missing and a fleet inbox was otherwise required, or when the send path refuses the names.
+When the target has no fleet inbox, `herdr_send.py` writes the content to a file under the send state root and sends `REPORT: <path>` instead of refusing.
 A dry run reports the would-be path and creates nothing, and no dry run of `herdr_send.py` creates the recipient's inbox.
 The daemon's wake files keep their own writer and kind.
 Files already in inboxes under the old name are listed as `kind: message`, with `from`, `sent`, and the topic as `subject` read from the name when there is no front matter; the longest map key the name's sender part starts with is the sender, and a date alone is read as midnight UTC.

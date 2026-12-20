@@ -23,7 +23,9 @@ def _record_args(pane_id: str, record: dict[str, Any], interval: float) -> Names
     """The send options the caller saved with the message."""
     return Namespace(
         target=pane_id, tui=record.get("tui_override"), expect_kind=None, external_caller=True,
-        disable_working=bool(record.get("disable_working")), raw_fallback=bool(record.get("raw_fallback")),
+        disable_working=bool(record.get("disable_working")),
+        allow_grok_queue=bool(record.get("allow_grok_queue")),
+        raw_fallback=bool(record.get("raw_fallback")),
         interval=interval,
     )
 

@@ -143,6 +143,7 @@ class Target:
         self.tui_override = args.tui
         self.tui = args.tui or agent_kind
         self.disable_working = args.disable_working
+        self.allow_grok_queue = bool(getattr(args, "allow_grok_queue", False))
         self.raw_fallback = bool(getattr(args, "raw_fallback", False))
         # Set when resolution itself refused for a raw-fallback reason (agent not detected, no profile).
         self.undetected = undetected
@@ -199,7 +200,7 @@ class Target:
             check_raw_state(agent)
         try:
             self.screen_before = read_visible_screen(self.runner, self.pane_id, load_profiles().get(self.tui))
-            check_raw_screen(self.screen_before, self.tui)
+            check_raw_screen(self.screen_before, self.tui, allow_grok_queue=self.allow_grok_queue)
         except SendError as e:
             self.observed["input"] = e.reason
             raise
@@ -215,7 +216,7 @@ class Target:
         try:
             profile = load_tui_profile(self.agent_kind, self.tui_override)
             self.screen_before = read_visible_screen(self.runner, self.pane_id, profile)
-            check_lines_empty(self.screen_before, profile)
+            check_lines_empty(self.screen_before, profile, allow_grok_queue=self.allow_grok_queue)
         except SendError as e:
             self.observed["input"] = e.reason
             raise
@@ -468,6 +469,7 @@ def _new_record(target: Target, text: str, wait: float, args: Namespace) -> dict
         # The background deliverer resends with the caller's own options.
         "tui_override": args.tui,
         "disable_working": bool(args.disable_working),
+        "allow_grok_queue": bool(getattr(args, "allow_grok_queue", False)),
         "raw_fallback": bool(getattr(args, "raw_fallback", False)),
     }
 
@@ -546,8 +548,20 @@ def _place(args: Namespace, target: Target, text: str, own_pane: str | None, *,
                    external=args.external_caller, role=role)
     if unified != text:
         cli_tolerance.note_fix(sys.stderr, "read carriage returns in --text as line feeds")
-    recipient = long_message.destination(target, own_pane)
     digest = hashlib.sha256(unified.encode("utf-8")).hexdigest()
+    try:
+        recipient = long_message.destination(target, own_pane)
+    except SendError as error:
+        if "has no fleet inbox to hold it" not in error.message:
+            raise
+        identity = f"file:{target.name}".casefold()
+        fields = {"long_digest": digest, "long_recipient": identity}
+        if not args.dry_run and not _repeat_exempt(args):
+            earlier = pending.PaneStore(target.pane_id).recent(digest, args.from_name, time.time(), field="long_digest")
+            if earlier is not None and earlier.get("long_pointer") and earlier.get("long_recipient") == identity:
+                return earlier["long_pointer"], {**fields, "long_pointer": earlier["long_pointer"]}
+        pointer = long_message.store_without_inbox(target.name, args.from_name, unified, bool(args.dry_run))
+        return pointer, {**fields, "long_pointer": pointer}
     fields = {"long_digest": digest, "long_recipient": recipient.identity}
     if not args.dry_run and not _repeat_exempt(args):
         earlier = pending.PaneStore(target.pane_id).recent(digest, args.from_name, time.time(), field="long_digest")

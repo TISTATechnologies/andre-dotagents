@@ -209,12 +209,29 @@ class LongMessageTests(MultiLineCase):
         self.assertFalse((self.work / "agents" / "coder").exists())
         self.assertIn("Note: would create", err)
 
-    def test_no_fleet_inbox_refuses_long_content_without_sending(self) -> None:
+    def test_no_fleet_inbox_writes_a_file_and_sends_its_path(self) -> None:
         os.environ.pop("AGENT_WORK_ROOT")
+        herdr = FakeHerdr()
         with mock.patch.object(long_message.Path, "cwd", return_value=self.work.parent):
-            report, code, _ = self.prompt(FakeHerdr(), "--text", LONG)
-        self.assertEqual(code, EXIT_INVALID_INPUT, report)
-        self.assertIn("no fleet inbox", report["last_refusal"]["detail"])
+            report, code, _ = self.prompt(herdr, "--text", LONG)
+        self.assertEqual(code, EXIT_SUCCESS, report)
+        sent = herdr.sent[0][3]
+        self.assertIn("REPORT: ", sent)
+        path = Path(sent.split("REPORT: ", 1)[1])
+        self.assertTrue(path.is_file())
+        self.assertEqual(path.read_text(encoding="utf-8"), LONG + "\n")
+        self.assertEqual(self.files(), [])
+
+    def test_no_fleet_inbox_dry_run_writes_nothing(self) -> None:
+        os.environ.pop("AGENT_WORK_ROOT")
+        herdr = FakeHerdr()
+        with mock.patch.object(long_message.Path, "cwd", return_value=self.work.parent):
+            report, code, _ = self.prompt(herdr, "--text", LONG, "--dry-run")
+        self.assertEqual(code, EXIT_SUCCESS, report)
+        self.assertIn("REPORT: ", report["text"])
+        path = Path(report["text"].split("REPORT: ", 1)[1])
+        self.assertFalse(path.exists())
+        self.assertEqual(herdr.sent, [])
 
     def test_missing_agent_fleet_skill_refuses_long_content(self) -> None:
         with mock.patch.object(long_message, "AGENT_FLEET_SCRIPTS", self.work / "absent"), \

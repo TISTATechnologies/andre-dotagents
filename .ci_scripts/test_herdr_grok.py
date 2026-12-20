@@ -71,6 +71,11 @@ class GrokProfileTests(unittest.TestCase):
                     check_screen(cropped, "grok")
                 self.assertEqual((caught.exception.exit_code, caught.exception.reason), (EXIT_BUSY, "unsafe_submit"))
 
+    def test_allow_grok_queue_accepts_queued_when_the_box_is_empty(self) -> None:
+        from herdr_lib.checks import check_lines_empty, load_tui_profile
+        check_lines_empty(fixture("grok_queued").splitlines(), load_tui_profile("grok", None),
+                          allow_grok_queue=True)
+
     def test_raw_screen_check_also_refuses_the_queued_capture(self) -> None:
         with self.assertRaises(SendError) as caught:
             check_raw_screen(fixture("grok_queued").splitlines(), "grok")
@@ -123,6 +128,28 @@ class GrokDeliveryTests(HerdrSendTestCase):
                     self.assertEqual(code, EXIT_BUSY)
                     self.assertEqual(result["last_refusal"]["reason"], "unsafe_submit")
                     self.assertEqual(herdr.sent, [])
+
+    def test_allow_grok_queue_sends_when_the_box_is_empty(self) -> None:
+        herdr = FakeHerdr(agents=AGENTS, screens=[fixture("grok_queued")], statuses=["working"])
+        result, code = self.run_cmd(herdr, "prompt", "coder", "--from", "lead", "--text", "probe",
+                                    "--wait", "0", "--no-handoff", "--allow-grok-queue")
+        self.assertEqual((code, result["result"]), (EXIT_SUCCESS, "sent"))
+        self.assertEqual(len(herdr.sent), 1)
+
+    def test_allow_grok_queue_still_refuses_typed_text(self) -> None:
+        screen = fixture("grok_queued").replace("│ ❯", "│ ❯ draft", 1)
+        herdr = FakeHerdr(agents=AGENTS, screens=[screen], statuses=["working"])
+        result, code = self.run_cmd(herdr, "prompt", "coder", "--from", "lead", "--text", "probe",
+                                    "--wait", "0", "--no-handoff", "--allow-grok-queue")
+        self.assertEqual(code, EXIT_BUSY)
+        self.assertEqual(result["last_refusal"]["reason"], "typed_text")
+        self.assertEqual(herdr.sent, [])
+
+    def test_allow_grok_queue_check_is_ready_when_the_box_is_empty(self) -> None:
+        herdr = FakeHerdr(agents=AGENTS, screens=[fixture("grok_queued")], statuses=["working"])
+        result, code = self.run_cmd(herdr, "check", "coder", "--allow-grok-queue")
+        self.assertEqual((code, result["result"]), (EXIT_SUCCESS, "ready"))
+        self.assertEqual(herdr.sent, [])
 
     def test_both_tiers_refuse_drafts_and_blocked_state_without_sending(self) -> None:
         for flags in ((), ("--tui", "grok")):

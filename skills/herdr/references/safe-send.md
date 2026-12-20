@@ -54,6 +54,7 @@ Each send's report carries a `steer` block with `method` and `result`:
 Use the `grok` profile for detected Grok Build seats or pass `--tui grok` for tier 2.
 The profile checks the whole visible screen for queued follow-ups or an `Enter:send now` footer before proving the framed input empty.
 Either sign refuses as `unsafe_submit` with exit 10 on both tiers, even with an empty prompt row, because the submitting Enter could force a queued message and cancel the turn.
+`--allow-grok-queue` is the opt-in that lets a send add to Grok's own queue when the screen shows `Queued N` and the input box is empty; typed text still refuses.
 Wait for Grok to drain the follow-up; never press send-now or clear queued input to bypass this check.
 Welcome, idle, working, and narrow empty boxes are supported; typed and multi-line drafts, unknown frame labels, and the folder-trust dialog refuse.
 Grok steering is unverified: never send a second Enter, because its send-now action can cancel the turn.

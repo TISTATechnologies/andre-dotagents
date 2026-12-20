@@ -125,6 +125,12 @@ def _command(
             help="Rare opt-in: refuse a working target (exit 12). Not for routine use; by default a working "
                  "target is sent to and the agent queues or steers the message itself",
         )
+        cmd.add_argument(
+            "--allow-grok-queue",
+            action="store_true",
+            help="Opt-in: allow a Grok send when the screen shows Queued N and the input box is empty. "
+                 "Without this flag that screen still refuses as unsafe_submit. Typed text still refuses",
+        )
 
     if text:
         group = cmd.add_mutually_exclusive_group(required=True)
