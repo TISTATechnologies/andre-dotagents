@@ -49,6 +49,13 @@ class GrokProfileTests(unittest.TestCase):
                                 check_screen(screen, "grok")
                             self.assertEqual(caught.exception.reason, "typed_text")
 
+    def test_titled_session_frame_is_recognized(self) -> None:
+        # A named Grok session draws its title in the top rule, e.g. '╭──── Agent Smith ─╮' (live, Dec 2026).
+        check_screen(fixture("grok_titled_idle"), "grok")
+        with self.assertRaises(SendError) as caught:
+            check_screen(fixture("grok_titled_draft"), "grok")
+        self.assertEqual(caught.exception.reason, "typed_text")
+
     def test_undocumented_efforts_remain_unrecognized(self) -> None:
         for effort in ("none", "minimal", "max", "ultra"):
             with self.subTest(effort=effort), self.assertRaises(SendError) as caught:
