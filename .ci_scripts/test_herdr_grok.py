@@ -137,7 +137,11 @@ class GrokDeliveryTests(HerdrSendTestCase):
         self.assertEqual(len(herdr.sent), 1)
 
     def test_allow_grok_queue_still_refuses_typed_text(self) -> None:
+        from herdr_lib.checks import check_lines_empty, load_tui_profile
         screen = fixture("grok_queued").replace("│ ❯", "│ ❯ draft", 1)
+        with self.assertRaises(SendError) as caught:
+            check_lines_empty(screen.splitlines(), load_tui_profile("grok", None), allow_grok_queue=True)
+        self.assertEqual(caught.exception.reason, "typed_text")
         herdr = FakeHerdr(agents=AGENTS, screens=[screen], statuses=["working"])
         result, code = self.run_cmd(herdr, "prompt", "coder", "--from", "lead", "--text", "probe",
                                     "--wait", "0", "--no-handoff", "--allow-grok-queue")

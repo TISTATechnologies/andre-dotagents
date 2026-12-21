@@ -552,7 +552,7 @@ def _place(args: Namespace, target: Target, text: str, own_pane: str | None, *,
     try:
         recipient = long_message.destination(target, own_pane)
     except SendError as error:
-        if "has no fleet inbox to hold it" not in error.message:
+        if error.reason != "no_fleet_inbox":
             raise
         identity = f"file:{target.name}".casefold()
         fields = {"long_digest": digest, "long_recipient": identity}

@@ -48,12 +48,14 @@ def destination(target, own_pane: str | None) -> Recipient:
         config = target.fleet.config
         if config.work_root is None or not config.entries:
             raise SendError(EXIT_INVALID_INPUT, f"the message is over {LIMIT} characters and {target.name!r} has no "
-                                                "fleet inbox to hold it; shorten it or send it inside a fleet")
+                                                "fleet inbox to hold it; shorten it or send it inside a fleet",
+                            "no_fleet_inbox")
         local = _local_fleet(target, config, own_pane)
         fleet = _recipient_fleet(target, config, local, own_pane)
         if not fleet or not local or fleet.casefold() != local.casefold():
             raise SendError(EXIT_INVALID_INPUT, f"no resolved fleet inbox for {target.name}@{fleet or '?'} in "
-                                                f"the selected fleet {local or '?'}; use that fleet's configuration")
+                                                f"the selected fleet {local or '?'}; use that fleet's configuration",
+                            "no_fleet_inbox")
         return Recipient(target.name, fleet, config)
     except fleet_config.FleetConfigError as error:
         raise SendError(EXIT_INVALID_INPUT, str(error)) from error
