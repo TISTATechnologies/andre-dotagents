@@ -385,15 +385,22 @@ def is_reflow_tail(unknown: list[str], profile: dict[str, Any]) -> bool:
     return bool(tail) and len(parts) > 1 and all(parts) and "".join(parts).replace(" ", "") == tail.replace(" ", "")
 
 
-def check_lines_empty(lines: list[str], profile: dict[str, Any]) -> None:
+def check_lines_empty(lines: list[str], profile: dict[str, Any], *, allow_grok_queue: bool = False) -> None:
     """Reject unsafe submit chrome, then check that the input region holds only known empty shapes.
 
     For a prompt-row profile, an unknown line directly below an empty prompt row, before the first known
     chrome or blank line, is a typed continuation line and is reported as typed_text. An empty prompt row
     whose only unknown lines sit below known chrome or a blank line is reported as unrecognized_chrome
     (the profile does not know this status bar). Any other unknown line is typed_text.
+    With allow_grok_queue, Queued N and the Enter:send now footer are left for Grok's own queue.
     """
-    if any(re.match(pattern, line) for pattern in profile.get("unsafe_submit_patterns", []) for line in lines):
+    patterns = profile.get("unsafe_submit_patterns", [])
+    if allow_grok_queue:
+        patterns = [
+            pattern for pattern in patterns
+            if "Queued" not in pattern and "send now" not in pattern
+        ]
+    if any(re.match(pattern, line) for pattern in patterns for line in lines):
         raise SendError(
             EXIT_BUSY,
             "The screen shows queued input or a send-now action; refusing Enter to avoid interrupting the turn",
@@ -437,12 +444,12 @@ RAW_DANGER_PATTERNS = [
 ]
 
 
-def check_raw_screen(lines: list[str], tui_name: str) -> None:
+def check_raw_screen(lines: list[str], tui_name: str, *, allow_grok_queue: bool = False) -> None:
     """Refuse a raw send when the screen shows typed text the profile can identify, or a danger sign."""
     profile = load_profiles().get(tui_name)
     if profile:
         try:
-            check_lines_empty(lines, profile)
+            check_lines_empty(lines, profile, allow_grok_queue=allow_grok_queue)
         except SendError as e:
             if e.reason in ("typed_text", "unsafe_submit"):
                 raise

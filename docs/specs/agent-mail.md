@@ -141,13 +141,16 @@ Traces To: R-MAIL-007
 
 When `herdr_send.py prompt` has content over the 2000-character limit of [Safe-Send Integration](agent-fleet.md#safe-send-integration), measured on its delivery path after line breaks are folded where that path folds them, it no longer leaves the file to the sender.
 It runs the tool's send path in-process, through `herdr_lib/long_message.py`, which imports `agent_fleet_lib.mail` from the agent-fleet skill beside the herdr skill.
-The recipient retains the target's resolved `<name>@<fleet>` identity and inbox configuration through placement; an unresolved recipient fleet is refused before writing a message or reusing a local namesake's pointer.
+The recipient retains the target's resolved `<name>@<fleet>` identity and inbox configuration through placement.
+An unresolved recipient fleet does not write a local namesake's inbox or reuse that namesake's pointer; the content goes to a file under the send state root, and the pane receives `REPORT: <path>`.
 The sender is the full `<name>@<fleet>` identity resolved from `--from` or its pane-derived default under [Sender Names](fleet-roles.md#sender-names), and the text keeps its line breaks, a carriage return read as a line feed.
 It then sends `REPORT: <path>` with the path the send path returned, in place of the content.
 The old `<date>-<sender>-<topic>.md` name carried a topic, which would become the subject; `herdr_send.py` has no topic, so these messages have no subject.
 The pointer's header is checked before the file is written, so a send the header rules refuse, such as `--no-header`, leaves no file.
 A prompt repeated within the [Retried Commands](cli-tolerance.md#retried-commands) window, with the same content, resolved sender identity, and resolved recipient identity, and without `--again`, reuses the earlier file and its saved message instead of writing and delivering again; the saved message keeps a digest of the content and its pointer for this check.
-A long message is refused, with nothing sent or written, when its sender identity cannot be resolved from `--from` or the pane-derived default, when the target's fleet inbox cannot be resolved, when the agent-fleet skill is missing, or when the send path refuses the names.
+A long message is refused, with nothing sent or written, when its sender identity cannot be resolved from `--from` or the pane-derived default, when the agent-fleet skill is missing and a fleet inbox was otherwise required, or when the send path refuses the names.
+When the target has no fleet inbox, or its fleet inbox cannot be resolved, `herdr_send.py` writes the content to a file under the send state root and sends `REPORT: <path>` instead of refusing.
+Both cases raise `no_fleet_inbox`, and the fallback keys on that reason.
 A dry run reports the would-be path and creates nothing, and no dry run of `herdr_send.py` creates the recipient's inbox.
 The daemon's wake files keep their own writer and kind.
 Files already in inboxes under the old name are listed as `kind: message`, with `from`, `sent`, and the topic as `subject` read from the name when there is no front matter; the longest map key the name's sender part starts with is the sender, and a date alone is read as midnight UTC.

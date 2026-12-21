@@ -72,7 +72,7 @@ class LongMessageTests(MultiLineCase):
         self.assertIn(f"Note: created {self.inbox}", err)
 
     def test_qualified_foreign_namesake_never_receives_a_local_inbox_pointer(self) -> None:
-        for flags in ((), ("--dry-run",)):
+        for flags in (("--dry-run",), ()):
             with self.subTest(flags=flags):
                 herdr = FakeHerdr(agents=[
                     {"pane_id": "w1:p1", "name": "coder", "agent": "claude",
@@ -82,10 +82,22 @@ class LongMessageTests(MultiLineCase):
                 before = set(self.work.rglob("*"))
                 report, code = self.quiet(herdr, "prompt", "coder@other", "--from", "lead@alpha", "--text", LONG,
                                           *flags)
-                self.assertEqual(code, EXIT_INVALID_INPUT, report)
-                self.assertIn("other", report["last_refusal"]["detail"])
+                self.assertEqual(code, EXIT_SUCCESS, report)
+                self.assertEqual(self.files(), [])
                 self.assertEqual(set(self.work.rglob("*")), before)
-                self.assertEqual(herdr.sent, [])
+                if flags:
+                    self.assertEqual(herdr.sent, [])
+                    self.assertNotIn(str(self.inbox), report["text"])
+                    path = Path(report["text"].split("REPORT: ", 1)[1])
+                    self.assertFalse(path.exists())
+                else:
+                    sent = herdr.sent[0][3]
+                    self.assertIn("REPORT: ", sent)
+                    self.assertNotIn(str(self.inbox), sent)
+                    path = Path(sent.split("REPORT: ", 1)[1])
+                    self.assertTrue(path.is_file())
+                    self.assertEqual(path.read_text(encoding="utf-8"), LONG + "\n")
+                    self.assertNotEqual(path.parent, self.inbox)
 
     def test_qualified_local_namesake_uses_the_selected_fleets_inbox(self) -> None:
         herdr = FakeHerdr(agents=[
@@ -105,9 +117,14 @@ class LongMessageTests(MultiLineCase):
         herdr.workspaces = [{"id": "w1", "name": "alpha"}, {"id": "w2", "name": "other"}]
         before = set(self.work.rglob("*"))
         report, code = self.quiet(herdr, "prompt", "w2:p1", "--from", "lead@alpha", "--text", LONG)
-        self.assertEqual(code, EXIT_INVALID_INPUT, report)
+        self.assertEqual(code, EXIT_SUCCESS, report)
+        self.assertEqual(self.files(), [])
         self.assertEqual(set(self.work.rglob("*")), before)
-        self.assertEqual(herdr.sent, [])
+        sent = herdr.sent[0][3]
+        self.assertIn("REPORT: ", sent)
+        path = Path(sent.split("REPORT: ", 1)[1])
+        self.assertTrue(path.is_file())
+        self.assertNotEqual(path.parent, self.inbox)
 
     def test_foreign_retry_cannot_reuse_a_local_pointer(self) -> None:
         herdr = FakeHerdr()
@@ -116,9 +133,12 @@ class LongMessageTests(MultiLineCase):
         sent = len(herdr.sent)
         herdr.workspaces = [{"id": "w1", "name": "other"}]
         report, code = self.quiet(herdr, "prompt", "coder@other", "--from", "lead@alpha", "--text", LONG)
-        self.assertEqual(code, EXIT_INVALID_INPUT, report)
+        self.assertEqual(code, EXIT_SUCCESS, report)
         self.assertEqual({path: path.read_bytes() for path in self.files()}, before)
-        self.assertEqual(len(herdr.sent), sent)
+        self.assertEqual(len(herdr.sent), sent + 1)
+        pointer = herdr.sent[-1][3]
+        self.assertIn("REPORT: ", pointer)
+        self.assertNotIn(str(self.inbox), pointer)
 
     def test_external_long_message_uses_verified_recipient_workspace_default(self) -> None:
         herdr = self.workspace_default()
@@ -146,13 +166,18 @@ class LongMessageTests(MultiLineCase):
         self.assertEqual(len(self.files()), 1)
         self.assertEqual(len(herdr.sent), 1)
 
-    def test_external_foreign_home_without_override_is_still_refused(self) -> None:
+    def test_external_foreign_home_without_override_writes_a_state_file(self) -> None:
         herdr = self.workspace_default(home=False)
         before = set(self.work.rglob("*"))
         report, code = self.external(herdr, "w1:p1")
-        self.assertEqual(code, EXIT_INVALID_INPUT, report)
+        self.assertEqual(code, EXIT_SUCCESS, report)
+        self.assertEqual(self.files(), [])
         self.assertEqual(set(self.work.rglob("*")), before)
-        self.assertEqual(herdr.sent, [])
+        sent = herdr.sent[0][3]
+        self.assertIn("REPORT: ", sent)
+        path = Path(sent.split("REPORT: ", 1)[1])
+        self.assertTrue(path.is_file())
+        self.assertNotEqual(path.parent, self.inbox)
 
     def test_one_prompt_loads_the_fleet_configuration_once(self) -> None:
         herdr = FakeHerdr(agents=[{"pane_id": "w1:p1", "name": "coder", "agent": "claude",
@@ -209,12 +234,45 @@ class LongMessageTests(MultiLineCase):
         self.assertFalse((self.work / "agents" / "coder").exists())
         self.assertIn("Note: would create", err)
 
-    def test_no_fleet_inbox_refuses_long_content_without_sending(self) -> None:
+    def test_no_fleet_inbox_writes_a_file_and_sends_its_path(self) -> None:
         os.environ.pop("AGENT_WORK_ROOT")
+        herdr = FakeHerdr()
         with mock.patch.object(long_message.Path, "cwd", return_value=self.work.parent):
-            report, code, _ = self.prompt(FakeHerdr(), "--text", LONG)
-        self.assertEqual(code, EXIT_INVALID_INPUT, report)
-        self.assertIn("no fleet inbox", report["last_refusal"]["detail"])
+            report, code, _ = self.prompt(herdr, "--text", LONG)
+        self.assertEqual(code, EXIT_SUCCESS, report)
+        sent = herdr.sent[0][3]
+        self.assertIn("REPORT: ", sent)
+        path = Path(sent.split("REPORT: ", 1)[1])
+        self.assertTrue(path.is_file())
+        self.assertEqual(path.read_text(encoding="utf-8"), LONG + "\n")
+        self.assertEqual(self.files(), [])
+
+    def test_unresolved_fleet_inbox_writes_a_file_and_sends_its_path(self) -> None:
+        herdr = FakeHerdr(agents=[{"pane_id": "w2:p1", "name": "coder", "agent": "claude",
+                                  "cwd": str(self.work.parent / "outside")}])
+        herdr.workspaces = [{"id": "w1", "name": "alpha"}, {"id": "w2", "name": "other"}]
+        before = set(self.work.rglob("*"))
+        report, code = self.quiet(herdr, "prompt", "w2:p1", "--from", "lead@alpha", "--text", LONG)
+        self.assertEqual(code, EXIT_SUCCESS, report)
+        self.assertEqual(self.files(), [])
+        self.assertEqual(set(self.work.rglob("*")), before)
+        sent = herdr.sent[0][3]
+        self.assertIn("REPORT: ", sent)
+        path = Path(sent.split("REPORT: ", 1)[1])
+        self.assertTrue(path.is_file())
+        self.assertEqual(path.read_text(encoding="utf-8"), LONG + "\n")
+        self.assertNotEqual(path.parent, self.inbox)
+
+    def test_no_fleet_inbox_dry_run_writes_nothing(self) -> None:
+        os.environ.pop("AGENT_WORK_ROOT")
+        herdr = FakeHerdr()
+        with mock.patch.object(long_message.Path, "cwd", return_value=self.work.parent):
+            report, code, _ = self.prompt(herdr, "--text", LONG, "--dry-run")
+        self.assertEqual(code, EXIT_SUCCESS, report)
+        self.assertIn("REPORT: ", report["text"])
+        path = Path(report["text"].split("REPORT: ", 1)[1])
+        self.assertFalse(path.exists())
+        self.assertEqual(herdr.sent, [])
 
     def test_missing_agent_fleet_skill_refuses_long_content(self) -> None:
         with mock.patch.object(long_message, "AGENT_FLEET_SCRIPTS", self.work / "absent"), \

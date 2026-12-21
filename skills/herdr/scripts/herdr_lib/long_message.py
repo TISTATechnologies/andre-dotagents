@@ -5,13 +5,14 @@ Spec: docs/specs/agent-mail.md, Long Messages From herdr_send.py; docs/specs/age
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import address, fleet_config
+from . import address, fleet_config, pending
 from .errors import SendError
 from .exit_codes import EXIT_INVALID_INPUT, EXIT_USAGE_ERROR
 from .runner import list_agents, list_workspaces
@@ -47,12 +48,14 @@ def destination(target, own_pane: str | None) -> Recipient:
         config = target.fleet.config
         if config.work_root is None or not config.entries:
             raise SendError(EXIT_INVALID_INPUT, f"the message is over {LIMIT} characters and {target.name!r} has no "
-                                                "fleet inbox to hold it; shorten it or send it inside a fleet")
+                                                "fleet inbox to hold it; shorten it or send it inside a fleet",
+                            "no_fleet_inbox")
         local = _local_fleet(target, config, own_pane)
         fleet = _recipient_fleet(target, config, local, own_pane)
         if not fleet or not local or fleet.casefold() != local.casefold():
             raise SendError(EXIT_INVALID_INPUT, f"no resolved fleet inbox for {target.name}@{fleet or '?'} in "
-                                                f"the selected fleet {local or '?'}; use that fleet's configuration")
+                                                f"the selected fleet {local or '?'}; use that fleet's configuration",
+                            "no_fleet_inbox")
         return Recipient(target.name, fleet, config)
     except fleet_config.FleetConfigError as error:
         raise SendError(EXIT_INVALID_INPUT, str(error)) from error
@@ -82,6 +85,24 @@ def _recipient_fleet(target, config, local: str | None, own_pane: str | None) ->
     workspace = str(seat.get("workspace_id") or seat.get("workspace") or target.pane_id.split(":", 1)[0])
     return next((str(row["name"]).lower() for row in workspaces if row.get("name") and
                  str(row.get("id") or row.get("workspace_id")) == workspace), None)
+
+
+def store_without_inbox(target_name: str, sender: str | None, text: str, dry_run: bool) -> str:
+    """Write long content to a state file and return the REPORT pointer, for a target with no fleet inbox."""
+    if not sender:
+        raise SendError(EXIT_USAGE_ERROR, f"a message over {LIMIT} characters is written to a file, "
+                                          "which needs --from to name its sender")
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    safe_sender = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in sender)
+    safe_target = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in target_name)
+    path = pending.state_root() / "long" / f"{digest}-{safe_target}-{safe_sender}.md"
+    if not dry_run:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        body = text if text.endswith("\n") else text + "\n"
+        tmp = path.with_suffix(".md.tmp")
+        tmp.write_text(body, encoding="utf-8")
+        tmp.replace(path)
+    return f"REPORT: {path}"
 
 
 def store(recipient: Recipient, sender: str | None, text: str, dry_run: bool) -> str:

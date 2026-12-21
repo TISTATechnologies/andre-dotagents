@@ -168,6 +168,7 @@ Choose content placement independently of the route:
   On one-line-only paths, normalize CRLF and CR to LF and replace each run of line breaks with ` / `, reporting the fix; retain all substantive text and check the length after folding.
   Never truncate content to fit the bound, insert extra Enter presses, or select a raw transport just to preserve line breaks.
 - Long content is written atomically to the target's inbox through the [Agent Mail](agent-mail.md#message-files) send path, as `<timestamp>-<sender>.md` with a unique suffix on collision, before sending `REPORT: <path>` or the wake pointer defined below; `herdr_send.py` does this itself, as [Long Messages From `herdr_send.py`](agent-mail.md#long-messages-from-herdr_sendpy) says.
+  When the target has no fleet inbox, or its fleet inbox cannot be resolved, `herdr_send.py` writes the content to a file under its send state root and sends that path instead.
   Use an absolute path when the target cannot resolve it relative to its work root; a pointer itself exceeding the channel limit fails visibly without a send.
   A file write is not delivery: record the pointer's outcome, retain a failed or ambiguous notification as visibly pending, and retry or escalate it through the same route's failure rules.
   If there is no addressable recipient, report that failure to the operator instead of silently depositing content.
@@ -180,6 +181,7 @@ The herdr skill implements:
 - Busy detection: empty input box verified from visible screen.
 - Fail-closed policy: unverifiable input frame, unsubmitted text, or blocked dialog all refuse the send.
 - Working target handling: working targets are allowed by default, and senders rely on each agent's own queuing and steering of a message it receives while working and never rebuild queuing on top.
+  A Grok screen that shows `Queued N` still refuses as `unsafe_submit` unless the caller passes `--allow-grok-queue` and the input box is empty.
 - Steering: a message to a working target should steer the running turn, through the steer method its TUI profile names (R-FLEET-042); see [Steering](../../skills/herdr/references/safe-send.md#steering).
   Only `--disable-working` refuses a working target, with exit 12.
   It is a rare opt-in, not for routine use.
