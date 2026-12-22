@@ -88,6 +88,12 @@ Then reload the user manager:
 systemctl --user daemon-reload
 ```
 
+#### Boot Order
+
+The daemon unit orders itself after `herdr.service` and is wanted by `default.target`, so a herdr unit must not order itself after `default.target` (no `After=default.target` in `herdr.service`).
+That forms an ordering cycle, and systemd breaks it at boot by dropping the start of herdr or of the daemon, which only the journal records.
+The setup check's `daemon` area runs `systemd-analyze --user verify` and reports such a cycle.
+
 The daemon finds `herdr_send.py` and `decision_log.py` under the first of `--agents-root <path>`, `$AGENTS_HOME`, the checkout `fleet_monitor.py` belongs to when its `skills/` holds both the herdr and decision-log skills, and `~/.agents`.
 A tool missing from that root stops the daemon with exit status 78.
 
@@ -295,6 +301,7 @@ Install one budget watch for the quartermaster's fleet, whose policy declares th
 The watch runs every five minutes; the budget check-in runs hourly and replaces the old pace result.
 Both commands return 3 when a pool is stale or unknown, and keep that pool visible in their YAML output.
 The setup check reports declared pools without an active budget watch timer.
+On a host with no fleet, use the quartermaster's name as `<fleet>`; its policy holds only the `quartermaster` section and the budget, as [Budget-Only Policies](../../../docs/specs/fleet-budget.md#budget-only-policies) states.
 
 On Linux, copy the budget service and timer templates beside the other user units and enable the timers:
 

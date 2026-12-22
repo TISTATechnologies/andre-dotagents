@@ -16,7 +16,7 @@ The built-in agent kinds stay in `skills/agent-fleet/references/agent-kinds.yaml
 
 ## Configuration Schema
 
-Traces To: R-FLEET-067, R-FLEET-068, R-FLEET-126, R-PEER-008, R-ROLE-002, R-ROLE-011, R-ROLE-019
+Traces To: R-FLEET-067, R-FLEET-068, R-FLEET-126, R-PEER-008, R-ROLE-002, R-ROLE-011, R-ROLE-019, R-ROLE-027, R-ROLE-028
 
 The file is a YAML mapping.
 Every key is optional, and the block shows each default, for every fleet:
@@ -38,6 +38,7 @@ kinds: {}
 - `setup`: setup answers, including `envoy: declined` under [Fleet Setup Check](fleet-setup-check.md), and `skills_sync` with `skills_sync_at` under [Skills Sync](fleet-setup-check.md#skills-sync).
 - `agents`: the optional map of intended agent setup, defined in [Agents Map](#agents-map).
   It is read from the selected file.
+- `relays` and `routine_work`: who may hand the fleet's captains routine work and what that work may be, defined in [Trusted Relays and Routine Work](fleet-roles.md#trusted-relays-and-routine-work).
 - `meta`: the optional block that makes the fleet a meta fleet, defined in [Meta and Fleet Keys](#meta-and-fleet-keys).
 - `mail`: the optional block of [Agent Mail](agent-mail.md) settings; its one key, `drain_limit`, an integer of at least 1, is how many messages `agent_mail.py drain` prints at most, 10 when unset.
 - `work_log`: the optional block of [Work Log](work-log.md#storage) settings; its one key, `root`, an absolute path or a path starting with `~/`, is the work log root, the default root when unset.
@@ -383,7 +384,7 @@ Any other placeholder in a template is a configuration error that names the temp
 
 `agent` commands:
 
-- `agent launch NAME [PANE]` starts a listed agent that is not running.
+- `agent launch NAME [PANE]` starts a listed agent that is not running; it and `agent relaunch` take `--over-allocation` and `--budget-override`, the operator's overrides.
 - `agent relaunch NAME [--fresh] [--session ID]` exits the agent and starts it again in the same pane, resuming its session by default.
 - `agent stop NAME` exits the agent and leaves its tab open.
 - `agent check [--all]` reports differences between the map and what is running, faults first and the rest counted unless `--all` is given, as [Agent-Friendly Output](cli-tolerance.md#agent-friendly-output) describes.
@@ -396,6 +397,7 @@ Any other placeholder in a template is a configuration error that names the temp
 - `entry remove NAME` deletes the entry only.
   The agent, its home, and its inbox stay.
 - `entry validate` runs the checks in [Schema File](#schema-file) and changes nothing.
+- `entry rename OLD NEW [--dry-run]` renames an agent everywhere it is named, as [Renaming an Agent](#renaming-an-agent) describes.
 
 `entry add` refuses a name that exists and names `entry set`.
 The other entry commands that name one agent refuse an unknown name and list the known ones.
@@ -411,7 +413,7 @@ A kind with `verified: false` gets that dry-run output only.
 
 `agent launch` proceeds in this order:
 
-1. Refuse when the agent is already running, or when no backend it can use has room in the fleet's allocation ([Allocation at Seat Start](backend-capacity.md#allocation-at-seat-start)).
+1. Refuse when the agent is already running, when a budget rule of [Seat Start](fleet-budget.md#seat-start) refuses it, or when no backend it can use has room in the fleet's allocation ([Allocation at Seat Start](backend-capacity.md#allocation-at-seat-start)).
 2. Use PANE when it is given, and that pane must be at a shell prompt.
    Otherwise use the agent's existing tab, or else a new tab named after the agent.
 3. Read the kind's trust step before starting.
@@ -554,13 +556,48 @@ The same way the budget grant check does, this guards against mistakes and is no
   This is information and not a fault, since some agents run only on demand.
 - `wrong_kind`: the live kind differs from the entry.
 - `wrong_home`: the live working directory is not the agent's home.
+- `unmapped`: an agent folder with no map entry (R-FLEET-212), with its `folder` and the command `entry add NAME --purpose TEXT --kind KIND`; moving the folder aside settles it too.
+  The check reports it instead of stopping, so the rest of the map is still checked.
 
 Herdr does not report a model or an effort, so the check lists both as `unverified` and never claims they match.
-It exits 3 when it finds `unlisted`, `wrong_kind`, or `wrong_home`, and 0 otherwise.
+It exits 3 when it finds `unlisted`, `wrong_kind`, `wrong_home`, or `unmapped`, and 0 otherwise.
+
+## Renaming an Agent
+
+Traces To: R-FLEET-210, R-FLEET-211, R-FLEET-212
+
+`fleet_agents.py entry rename OLD NEW [--dry-run] [--fleet NAME]` renames one configured agent.
+It shares the plan, checks, and writers of [Turning an Agent Into a Lane](agent-fleet.md#turning-an-agent-into-a-lane), keeping the agent's lane, if it has one.
+
+The command first builds the whole plan and runs every check, writing nothing:
+
+1. Load the agents map and resolve `OLD`.
+2. Refuse a new name that fails the name rule, is reserved, is held by another entry, or equals a lane name, and a new home that already exists while the old home still exists.
+3. Ask herdr for live seats by the old name; refuse a running agent, naming `agent stop OLD`, and refuse when herdr cannot be read.
+   A running agent is refused because the [relaunch](#relaunch-into-the-configured-home) finds its seat by name and herdr still lists the old one.
+4. Refuse an open task whose status is `in_progress` and whose `claimed_by` is the agent; its captain releases the claim first.
+5. Apply the map change to a copy of the document and run the same validation `entry set` runs.
+
+The plan has these steps, in order; a step already in its end state is left out:
+
+1. Rename the old home to the new name's home, which carries the agent's `AGENTS.md` and its default `_inbox/` whole.
+2. Write the map under its lock: rename the key and the `captain` values that named the agent.
+   When this write fails, the folder is renamed back.
+3. Move a configured inbox outside the home to the new name's inbox, then complete the home, inbox, `read/`, and `.gitignore`.
+4. Set each policy field that names the agent through the policy setter, under its lock: `captains.N.name`, which moves a default inbox with it, `captains.N.quartermaster`, `captains.N.admiral`, `quartermaster.name`, `admiral.name`, and `quartermaster_captain`.
+   An inbox field beside a renamed name that held the old inbox path is set to the new one.
+5. Rewrite the assignee and `claimed_by` of each open task and subtask on the board, as the lane conversion does.
+6. Move the agent's hang watch entry under each captain to the new name, and move a captain's own watch list to the new captain name, through the policy tool's watch edit.
+7. Append one event-log line per step.
+
+Output is a YAML mapping of `agent`, `new_name`, `dry_run`, `steps`, `relaunch`, and, for a kind whose `session_scope` is `start_folder`, `sessions`.
+`relaunch` is the command `fleet_agents.py agent launch NEW` that starts the agent in its new home.
+`sessions` names the folder that holds the kind's sessions and memory for the old home and the folder the kind uses for the new home, from the kind's `session_files.transcripts`, and says to move or link the old folder before the launch to keep them; the tool never writes there.
+A kind with no `session_files` gets a `sessions` note that its sessions stay filed under the old folder.
 
 ## Relaunch Into the Configured Home
 
-Traces To: R-FLEET-184, R-FLEET-185, R-FLEET-186, R-FLEET-187
+Traces To: R-FLEET-184, R-FLEET-185, R-FLEET-186, R-FLEET-187, R-FLEET-214, R-FLEET-215
 
 The requirements are in [Relaunch Into the Configured Home Requirements](relaunch-home-requirements.md).
 
@@ -583,19 +620,28 @@ This applies to an up relaunch that resumes, so not to `--fresh` or to a down re
    A move is planned when the kind's `session_scope` is `start_folder`, the `cwd` is set, and it resolves to a folder other than the resolved home.
 2. A planned move for a kind with no `session_files` stops before the exit, with an `Error:` line that says nothing was closed and names `agent relaunch NAME --fresh`.
 3. `--dry-run` and the pre-exit checks show `session_move` with the `from` folder and the `to` home.
-4. After the exit and the existing wait for the shell and the released name, and once the session id is known, the tool checks again that the pane's shell is the foreground and herdr no longer lists the name.
+   When the session id is known before the exit, they also show `source`, the transcripts folder the move takes the session from (step 7).
+4. When the session id is known before the exit, the tool runs the checks of steps 6 and 7 before it sends anything to the pane (R-FLEET-214).
+   For a `start_folder` kind with `session_files`, it runs them even when no move is planned, with the home as the old folder, so a missing transcript is caught for an agent already in its home.
+   When the one transcript found is already in the home's `transcripts`, no move is needed: the relaunch resumes as one without a move, and the pre-exit checks show `session_move` with that `source` only when a move was planned.
+   A failed check stops with an `Error:` line, sends nothing, records nothing, and leaves the agent running.
+   When the id comes from the exit line, it is not known until after the exit, so these checks run only after it.
+5. After the exit and the existing wait for the shell and the released name, and once the session id is known, the tool checks that the pane's shell is the foreground and herdr no longer lists the name.
    When either fails, it stops: `NAME is not offline in PANE; nothing was moved`, naming `agent stop NAME` and then `agent relaunch NAME`.
-5. The id must have the UUID form 8-4-4-4-12 of hex digits, so it cannot name another path.
-6. The source is `<id>.jsonl` in the old folder's `transcripts`, with the `<id>/` folder beside it when one exists.
+6. The id must have the UUID form 8-4-4-4-12 of hex digits, so it cannot name another path.
+7. The source is `<id>.jsonl` in the old folder's `transcripts`, with the `<id>/` folder beside it when one exists.
+   When that file does not exist, the tool looks for `<id>.jsonl` in every folder the `transcripts` template names, with `{folder}` matching any one folder name, such as `~/.claude/projects/*/<id>.jsonl` (R-FLEET-215).
+   Exactly one match is the source; no match, or more than one, stops the relaunch, and the `Error:` line names each match.
    The target is the same names in the home's `transcripts`.
-   A missing source file, or a target file or folder that already exists, stops the relaunch.
-7. The tool creates the target folder, renames the file, and then renames the folder.
+   A source that is the target needs no move; otherwise a target file or folder that already exists stops the relaunch.
+   The move checks these again after the exit.
+8. The tool creates the target folder, renames the file, and then renames the folder.
    When the folder rename fails, the file is renamed back before the stop.
-8. The start runs in the home as before.
+9. The start runs in the home as before.
    After it reaches ready and the naming send took, the tool polls, within the exit-seen bound, the `running` folder for a record whose `sessionId` is the id and whose `cwd` resolves to the home.
    The record is written by the process and removed when it exits, so a match is the started agent.
 
-A stop at steps 4 through 7 comes after the exit, so the tool appends `agents stop NAME pane=PANE session=ID` first; a later `agent relaunch NAME` then resumes that id as a down relaunch, which does not move files.
+A stop at steps 5 through 8 comes after the exit, so the tool appends `agents stop NAME pane=PANE session=ID` first; a later `agent relaunch NAME` then resumes that id as a down relaunch, which does not move files.
 The `Error:` line names the path at fault and the remedy, and no session file is overwritten or deleted.
 
 A confirmed resume reports the session, as before, and adds `moved` with the `from` and `to` transcript folders.

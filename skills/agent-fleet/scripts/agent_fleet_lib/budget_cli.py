@@ -43,10 +43,14 @@ def _store(io: Io) -> budget_records.Store:
 
 
 def _list_records(args: argparse.Namespace, io: Io, _context: budget_context.Context) -> int:
-    records = _store(io).load()
+    store = _store(io)
+    records = store.load()
     now = io.now().replace(microsecond=0)
     cli_tolerance.arguments_checked()
-    io.out.write(dump_yaml(records if args.all else budget_records.active(records, now)))
+    shown = records if args.all else budget_records.active(records, now)
+    document = {"records": cli_tolerance.output.cap(shown, args.all, str(store.path))}
+    line = cli_tolerance.output.summary(f"{len(shown)} records listed" if shown else "no records match")
+    cli_tolerance.output.emit(f"{dump_yaml(document)}{line}\n", io.out, io.err, "fleet_budget.py", io.env)
     return 0
 
 
@@ -56,7 +60,10 @@ def _add_record(args: argparse.Namespace, io: Io, context: budget_context.Contex
     pool = _pool(context.policy, args.pool)
     caller = grant_cli.guard(context.policy, args.pool, io.env, Herdr(io.herdr_run), io.home, kind=args.kind)
     entries = budget_context.entries(context.log)
-    record = budget_write.build(args, pool, caller, now, notes=io.err, entries=entries)
+    record = budget_write.build(args, pool, caller, now, notes=io.err, entries=entries, policy=context.policy)
+    warn = budget_write.warn_record(args, record) if args.warn is not None else None
+    if warn:
+        budget_write.validate_record(warn, pool)
     if args.quartermaster_call:
         budget_write.check_call(record, store.load(), context.policy, pool, now, entries=entries)
     cli_tolerance.arguments_checked()
@@ -68,6 +75,10 @@ def _add_record(args: argparse.Namespace, io: Io, context: budget_context.Contex
     text = (f"BUDGET-ADD {saved['id']} {saved['kind']} {saved['pool']} "
             f"{saved.get('value', 'none')} by {caller['name']}")
     _written(saved, text, context, now, io)
+    if warn:
+        saved = store.add(warn, now)
+        _written(saved, f"BUDGET-ADD {saved['id']} warn {saved['pool']} {saved['value']} by {caller['name']}",
+                 context, now, io)
     return 0
 
 

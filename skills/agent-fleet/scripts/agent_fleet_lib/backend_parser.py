@@ -24,6 +24,7 @@ def build_parser() -> cli_tolerance.TolerantParser:
 
     ls = sub.add_parser("list", help="List backend registry entries")
     ls.add_argument("--type", dest="backend_type", choices=("local", "cloud"), help="Filter by backend type")
+    cli_tolerance.output.add_output_switches(ls)
 
     show = sub.add_parser("show", help="Show one backend entry with limits and notes")
     show.add_argument("name")
@@ -37,13 +38,15 @@ def build_parser() -> cli_tolerance.TolerantParser:
     add.add_argument("--notes")
     add.add_argument("--endpoint")
     add.add_argument("--model", action="append", dest="models")
+    add.add_argument("--kind", action="append", dest="kinds", help="Agent kind a cloud entry serves; repeatable")
 
     setter = sub.add_parser("set", help="Change one setting on a backend entry")
     setter.add_argument("name")
     setter.add_argument("key")
     setter.add_argument("value", nargs="?")
     setter.add_argument("--model", action="append", dest="models")
-    setter.add_argument("--kind")
+    setter.add_argument("--kind", action="append", dest="kinds",
+                        help="One load kind for `load`, or each agent kind for `kinds`")
     setter.add_argument("--path")
     setter.add_argument("--metric")
     setter.add_argument("--ruling")

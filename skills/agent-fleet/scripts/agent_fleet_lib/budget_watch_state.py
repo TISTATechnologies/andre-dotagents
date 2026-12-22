@@ -15,19 +15,22 @@ from .yamlio import atomic_write, dump_yaml, plain
 NUMBER = {"type": "number"}
 TEXT = {"type": "string"}
 SAMPLE = {"type": "object", "required": ["used", "read_at", "window"], "additionalProperties": False,
-          "properties": {"used": NUMBER, "read_at": TEXT, "window": TEXT}}
+          "properties": {"used": NUMBER, "read_at": TEXT, "window": TEXT, "target": NUMBER, "day_target": NUMBER,
+                         "spent": NUMBER}}
 ALERT = {"type": "object", "required": ["day", "kind", "pool", "window", "scope", "line", "values", "text",
                                         "recipients", "outcomes", "complete", "logged", "inbox"],
          "additionalProperties": False,
          "properties": {**{key: TEXT for key in ("day", "kind", "pool", "window", "scope", "text")},
                         "line": {"type": ["number", "null"]}, "values": {"type": "object"},
-                        "recipients": {"type": "array", "items": TEXT},
+                        "recipients": {"type": "array", "items": TEXT}, "workers": {"type": "array", "items": TEXT},
+                        "worker_text": TEXT,
                         "outcomes": {"type": "object", "additionalProperties": TEXT},
                         **{key: {"type": "boolean"} for key in ("complete", "logged", "inbox")}}}
 MARKER = {"type": "object", "additionalProperties": False, "required": ["day", "window"],
           "properties": {"day": TEXT, "window": TEXT}}
 POOL = {"type": "object", "additionalProperties": False,
         "properties": {"last_sample": SAMPLE, "down": {"type": "boolean"},
+                       "failures": {"type": "integer", "minimum": 0},
                        "book": {"type": "object", "additionalProperties": ALERT},
                        "amount_markers": {"type": "object", "additionalProperties": MARKER}}}
 SCHEMA = {"type": "object", "required": ["pools"], "additionalProperties": False,

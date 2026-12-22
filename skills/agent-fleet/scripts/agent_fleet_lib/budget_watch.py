@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
@@ -15,6 +16,10 @@ from .errors import FleetError
 from .herdr import Herdr
 from .lockfile import single_instance
 from .yamlio import dump_yaml
+
+
+# Alerts sent once for each window, kept by the retained window markers.
+PER_WINDOW = frozenset(("AMOUNT", "AMOUNT-WARN", "AMOUNT-STOP", "WINDOW-DRIFT", "RESET-USABLE", "SPILL"))
 
 
 class Busy(FleetError):
@@ -61,8 +66,9 @@ def _tick(dry_run: bool, io: object, context: budget_context.Context, directory:
     for pool in budget.pools(context.policy):
         pool_state = state["pools"].setdefault(pool["name"], {"book": {}})
         try:
-            row, candidates = _pool(pool, context, records, calendar, audience,
-                                    now=now, state=pool_state, log=log, dry_run=dry_run)
+            row, candidates = _pool_or_restore(state["pools"], pool, context, records, calendar,
+                                               audience=audience, now=now, log=log, dry_run=dry_run)
+            pool_state = state["pools"][pool["name"]]
             output["pools"].append(row)
             if row["status"] != "ok" and code != 1:
                 code = 3
@@ -83,13 +89,26 @@ def _tick(dry_run: bool, io: object, context: budget_context.Context, directory:
     return code
 
 
+def _pool_or_restore(states: dict, pool: dict, context: budget_context.Context, records: list[dict],
+                     calendar: object, *, audience: budget_watch_recipients.Audience, now: datetime,
+                     log: Callable[[str], None], dry_run: bool) -> tuple[dict, list[dict]]:
+    """Run the pool's rules; when one fails before its alerts are queued, put its state back (R-FLEET-216)."""
+    before = copy.deepcopy(states[pool["name"]])
+    try:
+        return _pool(pool, context, records, calendar, audience, now=now, state=states[pool["name"]],
+                     log=log, dry_run=dry_run)
+    except (FleetError, OSError, ValueError):
+        states[pool["name"]] = before
+        raise
+
+
 def _handle(candidates: list[dict], state: dict, delivery: budget_watch_delivery.Delivery, policy: dict,
             output: dict, *, day: str, dry_run: bool) -> None:
     book = state.setdefault("book", {})
     restop = policy["budget"].get("restop_points", 0.5)
     handled = set()
     for candidate in candidates:
-        persistent = candidate["kind"] in ("AMOUNT", "AMOUNT-STOP", "WINDOW-DRIFT")
+        persistent = candidate["kind"] in PER_WINDOW
         drift = candidate["kind"] == "WINDOW-DRIFT"
         marker = f"{candidate['kind']}|{candidate['window']}|{candidate['scope']}|{candidate['line']}"
         # Reuse the retained window markers; keep their serialized name for existing watch state.
@@ -155,21 +174,49 @@ def _pool(pool: dict, context: budget_context.Context, records: list[dict], cale
            "reason": current.error if not current.ok else "stale meter reading" if status == "stale" else ""}
     day = now.astimezone(calendar.timezone).date().isoformat()
     if status != "ok":
-        state["down"] = True
-        # An unavailable pool cannot have a current window; outages are keyed by local day alone.
-        return row, [_outage(name, "METER-DOWN", row["reason"], audience.holder, day)]
+        if not _goes_down(state, context.policy["budget"].get("meter_down_reads", 3)):
+            return row, []
+        # One METER-DOWN per outage, keyed by the tick that reports it.
+        return row, [_outage(name, "METER-DOWN", row["reason"], audience.holder, day, window=meter.fmt(now))]
     window = budget_window.resolve(history, current, pool.get("window_hours"))
     tick = budget_watch_rules.Tick(pool, context.policy, records, current, [*history, current], calendar,
                                    audience, day, state.get("last_sample"), window)
     candidates = []
-    if state.get("down"):
+    if _comes_up(state):
         candidates.append(_outage(name, "METER-UP", "", audience.holder, day, window=meter.fmt(now)))
-    state["down"] = False
     candidates.extend(budget_watch_rules.window_alerts(tick))
+    candidates.extend(budget_watch_rules.free_resets(tick))
     candidates.extend(budget_watch_rules.amounts(tick) if pool.get("unit", "percent") == "amount"
                       else budget_watch_rules.percent(tick))
-    state["last_sample"] = budget_watch_delivery.sample(current, tick.window_key)
+    if not dry_run:
+        for line in budget_watch_rules.shortfall(tick):
+            log(line)
+    state["last_sample"] = {**budget_watch_delivery.sample(current, tick.window_key),
+                            **budget_watch_rules.in_force(tick)}
+    if current.value_kind == "balance_amount":
+        state["last_sample"]["spent"] = meter.spent([*history, current], current)
     return row, candidates
+
+
+def _goes_down(state: dict, threshold: int) -> bool:
+    """Count a failed read; return True once per outage, when the count reaches the threshold (R-FLEET-205)."""
+    if "failures" not in state:
+        # State from before failure counts has no METER-DOWN it can pair with.
+        state["down"] = False
+    state["failures"] = state.get("failures", 0) + 1
+    if state.get("down") or state["failures"] < threshold:
+        return False
+    state["down"] = True
+    return True
+
+
+def _comes_up(state: dict) -> bool:
+    """Clear the outage on a good read; return True only after a sent METER-DOWN (R-FLEET-205)."""
+    # State from before failure counts has no METER-DOWN to pair with.
+    sent = bool(state.get("down")) and "failures" in state
+    state["down"] = False
+    state["failures"] = 0
+    return sent
 
 
 def _outage(pool: str, kind: str, reason: str, holder: str, day: str, *, window: str = "") -> dict:
