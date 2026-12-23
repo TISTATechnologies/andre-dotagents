@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -11,12 +12,12 @@ from typing import TextIO
 
 from fleet_config import unique_named
 
-from . import board, cli_tolerance, eventlog, fleet_config, hygiene, skills_sync
+from . import board, cli_tolerance, eventlog, fleet_config, hygiene, skills_sync, skills_sync_run
 from .audit import raw_herdr_hits
 from .errors import FleetError
 from .herdr import Herdr, seats
 from .kinds import load_kinds
-from .names import FLEET_SYNONYMS, require_fleet
+from .names import FLEET_SYNONYMS, NoFleetName, fleet_name
 from .paths import agents_root, config_dir, state_dir, user_home
 from .policy import PolicyStore
 from .wakefile import NO_IDLE
@@ -74,6 +75,7 @@ class Context:
     event_log: Path | None = None
     notes: TextIO | None = None
     skills_checkout: Path | None = None
+    skills_installer: Callable[[Path], int] | None = None
     show_all: bool = False
     unread: int = 0
 
@@ -227,7 +229,7 @@ def skills_checkout_section(ctx: Context, checkout: Path) -> dict:
             print(line, file=ctx.notes)
     if answer == "kickoff" and ctx.agent.casefold() == ctx.captain_name.casefold():
         try:
-            section["pull"] = skills_sync.pull(ctx.git, checkout)
+            section["pull"] = _sync(ctx, checkout)
         except FleetError as error:
             section["pull"] = f"not pulled: {error}"
             if ctx.notes:
@@ -237,6 +239,16 @@ def skills_checkout_section(ctx: Context, checkout: Path) -> dict:
     except FleetError as error:
         section["behind"] = f"unknown: {error}"
     return section
+
+
+def _sync(ctx: Context, checkout: Path) -> str:
+    """Run the scheduled job's sync at kickoff, installing only when the pull moved the checkout."""
+    if ctx.skills_installer is None:
+        raise FleetError("no installer was given to kickoff, so it cannot rerun scripts/install.sh after a pull")
+    notes = ctx.notes or sys.stderr
+    io = skills_sync_run.SyncIo(ctx.env, checkout, ctx.git, ctx.skills_installer, lambda: ctx.now().timestamp(),
+                                notes, notes)
+    return skills_sync_run.run(io, "kickoff", install_unmoved=False)
 
 
 def _standalone(ctx: Context) -> bool:
@@ -303,25 +315,38 @@ def build_parser() -> cli_tolerance.TolerantParser:
 
 @dataclass(frozen=True)
 class FleetSettings:
-    """What the fleet policy says about one work root: its captain's name and the board path."""
+    """What the fleet policy says about one work root: the fleet found, its captain's name, and the board path."""
+
+    fleet: str = ""
 
     captain_name: str = "captain"
     board: str = ""
 
 
-def fleet_settings(fleet: str | None, env: Mapping[str, str], work_root: Path) -> FleetSettings:
-    """Return the captain and board for work_root from the fleet policy, else the defaults.
+def fleet_settings(name: str, env: Mapping[str, str], work_root: Path) -> FleetSettings:
+    """Return the fleet and the captain and board for work_root from the named fleet's policy, else the defaults.
 
-    The defaults apply when no fleet is named or no captain of the fleet works there; an unusable policy raises
+    The defaults apply when name is empty or no captain of the fleet works there; an unusable policy raises
     FleetError.
     """
-    if not fleet and not env.get("FLEET_MONITOR_FLEET"):
+    if not name:
         return FleetSettings()
-    policy = PolicyStore(config_dir(env, user_home(env), require_fleet(fleet, env))).load_valid()
+    policy = PolicyStore(config_dir(env, user_home(env), name)).load_valid()
     for captain in policy["captains"]:
         if Path(captain["work_area"]).resolve() == work_root.resolve():
-            return FleetSettings(captain_name=captain["name"], board=policy["work"].get("todos", ""))
-    return FleetSettings()
+            return FleetSettings(name, captain_name=captain["name"], board=policy["work"].get("todos", ""))
+    return FleetSettings(name)
+
+
+def _fleet_name(flag: str | None, io: Io, errors: list[str]) -> str:
+    """Return the fleet as names.fleet_name finds it from io.cwd, or "" when none is found or the lookup fails."""
+    try:
+        return fleet_name(flag, io.env, io.cwd)[0]
+    except NoFleetName:
+        return ""
+    except FleetError as error:
+        errors.append(f"fleet configuration unusable, using the defaults: {error}")
+        return ""
 
 
 @dataclass
@@ -336,6 +361,7 @@ class Io:
     out: TextIO
     err: TextIO
     skills_checkout: Path | None = None
+    skills_installer: Callable[[Path], int] | None = None
 
 
 def _default_from_env(args: argparse.Namespace, io: Io) -> None:
@@ -377,17 +403,19 @@ def main(argv: list[str], io: Io) -> int:
         return error.exit_code
     work_root = config.require_work_root()
     errors = []
+    name = _fleet_name(args.fleet, io, errors)
     try:
-        settings = fleet_settings(args.fleet, io.env, work_root)
+        settings = fleet_settings(name, io.env, work_root)
     except FleetError as error:
         errors.append(f"fleet policy unusable, using the defaults: {error}")
-        settings = FleetSettings()
-    event_log = state_dir(io.env, user_home(io.env), args.fleet) / eventlog.EVENT_LOG if args.fleet else None
+        settings = FleetSettings(name)
+    fleet = settings.fleet
+    event_log = state_dir(io.env, user_home(io.env), fleet) / eventlog.EVENT_LOG if fleet else None
     ctx = Context(config=config, work_root=work_root, agent=agent, identity_from="cwd",
                   captain_name=args.captain_name or settings.captain_name, herdr=io.herdr, git=io.git, env=io.env,
                   now=io.now, kinds=kinds, board=settings.board or f"{config.root}/_data/todos.yaml", errors=errors,
                   event_log=event_log, notes=io.err, skills_checkout=io.skills_checkout,
-                  show_all=args.all)
+                  skills_installer=io.skills_installer, show_all=args.all)
     try:
         document = build(ctx)
     except fleet_config.FleetConfigError as error:

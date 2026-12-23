@@ -235,18 +235,32 @@ class FakeScheduler:
         return self.code, "", "refused" if self.code else ""
 
 
+class FakeInstaller:
+    """Stands in for scripts/install.sh, which changes the user's home and must never run in a test."""
+
+    def __init__(self, code: int = 0) -> None:
+        self.calls: list[Path] = []
+        self.code = code
+
+    def __call__(self, checkout: Path) -> int:
+        self.calls.append(checkout)
+        return self.code
+
+
 class CommandTest(SyncCase):
     def setUp(self) -> None:
         super().setUp()
         self.home = self.base / "home"
         self.env = {"HOME": str(self.home), "XDG_CONFIG_HOME": str(self.base / "cfg"), "PATH": "/usr/bin:/bin"}
         self.scheduler = FakeScheduler()
+        self.installer = FakeInstaller()
 
     def run_cli(self, *argv: str, system: str = "Darwin", checkout: Path | None = None) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
         code = cli.main(list(argv), cli.Io(env=self.env, checkout=checkout or self.up.checkout, git=self.git,
                                            scheduler_run=self.scheduler, system=system, python="/usr/bin/python3",
-                                           uid=501, out=out, err=err))
+                                           uid=501, out=out, err=err, installer=self.installer,
+                                           now=lambda: 1_800_000_000.0))
         return code, out.getvalue(), err.getvalue()
 
     def test_pull_and_behind_from_the_command_line(self) -> None:
@@ -298,7 +312,7 @@ class CommandTest(SyncCase):
         self.assertIn("<integer>6</integer>", text)
         self.assertIn("<integer>5</integer>", text)
         self.assertIn(str(sync.SCRIPT), text)
-        self.assertIn("<string>pull</string>", text)
+        self.assertIn("<string>pull</string>\n    <string>--install</string>", text)
         self.assertIn("/usr/bin:/bin", text)
         self.assertNotIn("{{", text)
         self.assertEqual(self.scheduler.calls[1], f"launchctl bootstrap gui/501 {plist}")
@@ -312,12 +326,11 @@ class CommandTest(SyncCase):
         self.assertIn("OnCalendar=*-*-* 23:59:00", timer)
         self.assertIn("Persistent=true", timer)
         service = next(units.glob("dotagents-skills-sync-*.service")).read_text(encoding="utf-8")
-        self.assertIn(f'"{sync.SCRIPT}" pull', service)
+        self.assertIn(f'"{sync.SCRIPT}" pull --install', service)
         self.assertIn("systemctl --user enable --now", self.scheduler.calls[-1])
 
     def test_install_needs_a_valid_time_and_a_supported_system_and_writes_nothing_otherwise(self) -> None:
-        for argv, system, message in ((["install"], "Darwin", "needs --at"),
-                                      (["install", "--at", "24:00"], "Darwin", "not a 24-hour"),
+        for argv, system, message in ((["install", "--at", "24:00"], "Darwin", "not a 24-hour"),
                                       (["install", "--at", "07:30"], "Windows", "schedule .* pull by hand")):
             with self.subTest(argv=argv, system=system):
                 code, _, err = self.run_cli(*argv, system=system)
@@ -325,6 +338,73 @@ class CommandTest(SyncCase):
                 self.assertRegex(err, message)
         self.assertFalse(self.home.exists())
         self.assertEqual(self.scheduler.calls, [])
+
+    def test_install_without_at_defaults_after_the_fork_sync_else_five(self) -> None:
+        code, out, _ = self.run_cli("install", "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn("daily at 05:00", out)
+        workflows = self.up.checkout / ".github" / "workflows"
+        workflows.mkdir(parents=True)
+        (workflows / "private-fork-sync.yml").write_text('    - cron: "15 4 * * *"\n', encoding="utf-8")
+        code, out, _ = self.run_cli("install", "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn(f"daily at {sync.standalone_at(self.up.checkout, 'Darwin', self.env)}", out)
+        self.assertNotIn("daily at 05:00", out)
+
+    def test_pull_install_runs_the_install_after_every_successful_pull(self) -> None:
+        self.up.push_commits(1)
+        code, out, _ = self.run_cli("pull", "--install")
+        self.assertEqual(code, 0)
+        self.assertIn("by 1 commit(s)", out)
+        code, out, _ = self.run_cli("pull", "--install")
+        self.assertEqual(code, 0)
+        self.assertIn("is current", out)
+        self.assertEqual(self.installer.calls, [self.up.checkout, self.up.checkout])
+        self.assertEqual(self.run_cli("pull")[0], 0)
+        self.assertEqual(len(self.installer.calls), 2)
+
+    def test_a_failed_pull_skips_the_install(self) -> None:
+        self.up.commit("local.txt", "local\n", self.up.checkout)
+        self.up.push_commits(1)
+        code, _, err = self.run_cli("pull", "--install")
+        self.assertEqual(code, 1)
+        self.assertIn("cannot fast-forward", err)
+        self.assertEqual(self.installer.calls, [])
+
+    def test_a_failed_install_fails_the_run_and_names_it(self) -> None:
+        self.installer.code = 3
+        code, _, err = self.run_cli("pull", "--install")
+        self.assertEqual(code, 1)
+        self.assertRegex(err, r"(?m)^Error: .*scripts/install\.sh.*exit 3.*\n$")
+
+    def test_local_changes_or_another_branch_leave_the_checkout_untouched(self) -> None:
+        self.up.push_commits(1)
+        before = self.up.head()
+        for name in ("README.md", "untracked.txt"):
+            with self.subTest(name=name):
+                (self.up.checkout / name).write_text("mine\n", encoding="utf-8")
+                code, _, err = self.run_cli("pull", "--install")
+                self.assertEqual(code, 1)
+                self.assertRegex(err, r"(?m)^Error: .*local changes.*commit or discard them.*\n$")
+                self.assertEqual(self.up.head(), before)
+                self.assertEqual((self.up.checkout / name).read_text(encoding="utf-8"), "mine\n")
+                git(self.up.checkout, "checkout", "-q", "--", ".")
+                (self.up.checkout / "untracked.txt").unlink(missing_ok=True)
+        git(self.up.checkout, "switch", "-q", "-c", "loose")
+        code, _, err = self.run_cli("pull", "--install")
+        self.assertEqual(code, 1)
+        self.assertIn("run git switch main there", err)
+        self.assertEqual(self.installer.calls, [])
+
+    def test_the_real_installer_runs_the_checkouts_install_script(self) -> None:
+        scripts = self.base / "fake" / "scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "install.sh").write_text('pwd -P > ran.txt\nexit "${CODE:-0}"\n', encoding="utf-8")
+        self.assertEqual(sync.run_install(self.base / "fake"), 0)
+        self.assertEqual((self.base / "fake" / "ran.txt").read_text(encoding="utf-8").strip(),
+                         str((self.base / "fake").resolve()))
+        (scripts / "install.sh").write_text("exit 4\n", encoding="utf-8")
+        self.assertEqual(sync.run_install(self.base / "fake"), 4)
 
     def test_dry_run_writes_and_runs_nothing(self) -> None:
         for argv in (["install", "--at", "07:30", "--dry-run"], ["uninstall", "--dry-run"]):
@@ -446,6 +526,7 @@ class KickoffTest(SyncCase):
         (self.root / "agents" / "_data" / "decisions.yaml").write_text("", encoding="utf-8")
         self.run_herdr = FakeHerdrRun({("agent", "list"): agent_list_json(agent("w1:p1", "captain"))})
         self.recording = RecordingGit()
+        self.installer = FakeInstaller()
 
     def kick(self, answer: str | None, agent_name: str) -> tuple[int, dict, str]:
         config = {"agents": {name: {"purpose": "Works.", "kind": "pi"} for name in ("captain", "coder")}}
@@ -453,9 +534,10 @@ class KickoffTest(SyncCase):
             config["setup"] = {"skills_sync": answer}
         (self.root / "agents" / "fleet-config.yaml").write_text(yamlio.dump_yaml(config), encoding="utf-8")
         code, out, err = call_main(kickoff.main, [], lambda out, err: kickoff.Io(
-            env={"HERDR_ENV": "1", **NO_XDG_ENV}, cwd=self.root / "agents" / agent_name,
+            env={"HERDR_ENV": "1", "HOME": str(self.base / "home"), **NO_XDG_ENV},
+            cwd=self.root / "agents" / agent_name,
             herdr=herdr.Herdr(self.run_herdr), git=self.recording, now=lambda: NOW, out=out, err=err,
-            skills_checkout=self.up.checkout))
+            skills_checkout=self.up.checkout, skills_installer=self.installer))
         return code, yamlio.yaml_lite.loads(out)["skills_checkout"], err
 
     def test_the_captain_pulls_at_kickoff_when_that_is_the_answer(self) -> None:
@@ -465,6 +547,33 @@ class KickoffTest(SyncCase):
         self.assertIn("by 2 commit(s)", section["pull"])
         self.assertEqual(section["behind"], 0)
         self.assertEqual(self.up.head(), git(self.up.writer, "rev-parse", "HEAD"))
+        self.assertEqual(self.installer.calls, [self.up.checkout])
+
+    def test_a_kickoff_pull_that_moved_nothing_does_not_install(self) -> None:
+        code, section, err = self.kick("kickoff", "captain")
+        self.assertEqual(code, 0, err)
+        self.assertIn("is current with origin/main", section["pull"])
+        self.assertEqual(self.installer.calls, [])
+        self.assertNotIn("Note: no admiral", err)
+
+    def test_a_checkout_with_local_changes_is_neither_pulled_nor_installed_at_kickoff(self) -> None:
+        self.up.push_commits(1)
+        git(self.up.checkout, "fetch", "-q", "origin")
+        before = self.up.head()
+        (self.up.checkout / "stray.txt").write_text("x\n", encoding="utf-8")
+        code, section, err = self.kick("kickoff", "captain")
+        self.assertEqual(code, 0)
+        self.assertRegex(section["pull"], r"not pulled: .*local changes \(0 tracked, 1 untracked\).*kickoff sync")
+        self.assertEqual(self.up.head(), before)
+        self.assertEqual(self.installer.calls, [])
+        self.assertIn("Note: no admiral is configured", err)
+
+    def test_a_failed_install_at_kickoff_is_reported_and_kickoff_goes_on(self) -> None:
+        self.installer.code = 3
+        self.up.push_commits(1)
+        code, section, _ = self.kick("kickoff", "captain")
+        self.assertEqual(code, 0)
+        self.assertIn("install.sh failed with exit 3", section["pull"])
 
     def test_other_answers_and_agents_report_the_behind_count_without_fetching(self) -> None:
         self.up.push_commits(2)
@@ -478,6 +587,7 @@ class KickoffTest(SyncCase):
                 self.assertEqual(section["target"], "origin/main")
                 self.assertNotIn("pull", section)
                 self.assertFalse(self.recording.fetched())
+                self.assertEqual(self.installer.calls, [])
 
     def test_the_target_note_is_printed_with_kickoffs_notes(self) -> None:
         self.up.push_commits(1, branch="priv")
