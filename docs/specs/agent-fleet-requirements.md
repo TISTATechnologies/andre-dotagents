@@ -77,6 +77,7 @@ The daemon SHALL validate its policy at write time, at daemon start, and on ever
 The daemon SHALL treat an unreachable herdr or a missing captain as a skip with backoff, not as a daemon exit, and SHALL stop only on configuration-fatal errors, with a distinct exit status that the service unit does not restart.
 The daemon SHALL track agents for its hang and idle watch by agent name, and SHALL fall back to pane IDs when herdr loses agent detection for a kind.
 The daemon SHALL NOT fall back to the pane ID of an agent that herdr's agent list still shows outside the captain's scope, and SHALL drop that agent's tracked state.
+The daemon SHALL NOT fall back to the pane ID of an agent whose pane holds only its shell, as after `fleet_agents.py agent stop` or any other exit, SHALL drop that agent's tracked state, and SHALL NOT report it as stalled.
 
 ### R-FLEET-008: Wake Reasons
 
@@ -731,6 +732,7 @@ The daemon SHALL remember the R-FLEET-064 anchor of every seat it finds by herdr
 When a remembered seat's name is missing from the listing, the daemon SHALL rename one unnamed pane to it with `herdr agent rename`: the pane its anchor identifies on the same herdr server instance, or otherwise, such as after a server restart, the one unnamed pane whose kind and working directory equal the anchor's, or, when several do, the one of them whose pane id equals the anchor's.
 It SHALL do so on its first tick after start and on every tick that notices a missing name.
 A missing name with no such pane, with more than one that its pane id cannot narrow to one, or whose rename fails SHALL be reported once per episode in the captain's next wake and in the fleet event log, and the daemon SHALL NOT guess.
+When a remembered seat's name is missing and the pane its anchor identifies on the same herdr server instance holds only its shell, the daemon SHALL drop that anchor instead of restoring the name.
 
 Rationale: Herdr agent names do not survive a server restart, and sends, status, and relaunch address seats by name.
 
@@ -793,7 +795,8 @@ Setup prefers the per-user file; there is no old-layout fallback, root-level tra
 
 ### R-FLEET-218: Fleet Name From the Work Root
 
-A fleet tool that needs a fleet name SHALL take it from `--fleet`, else `FLEET_MONITOR_FLEET`, else the `fleet` key of the fleet configuration found from cwd by R-FLEET-070, report a defaulted name as a note naming its source, and fail as before only when none of the three gives one.
+A fleet tool that needs a fleet name SHALL take it from `--fleet`, else `FLEET_MONITOR_FLEET`, else the `fleet` key of the fleet configuration that R-FLEET-070 selects, report a defaulted name as a note naming its source, and fail as before only when none of the three gives one.
+A tool given `--config` SHALL take the `fleet` key from that file, and SHALL NOT read the configuration found from cwd for it.
 
 ### R-FLEET-071: Reject Removed Kinds Files
 
@@ -1065,6 +1068,11 @@ On every wake, a captain SHALL use `decision_log.py list --fleet --status answer
 
 Decision-log listings SHALL support inclusive `--since` and `--until` bounds, alone or combined with existing filters and unchanged status defaults, using the latest answer or closing time for resolved cards and creation time otherwise, including archived cards and showing each matched change date; bounds SHALL accept the existing timestamp forms, UTC dates, or durations ago, and invalid values SHALL be usage errors naming those forms.
 
+### R-FLEET-240: Backdated Decision Cards
+
+The decision log SHALL let a user add a card dated at a past time, and every card added this way SHALL carry a mark, shown wherever the card is read, that it was added after the fact and when it was added.
+The decision log SHALL refuse a future time, SHALL date a card given a day without a time at the start of that day in UTC, and SHALL change no existing card.
+
 ### R-FLEET-122: macOS User Services
 
 The fleet SHALL provide operator-installed launchd user-agent templates for the daemon, five-minute watchdog, hourly quartermaster hygiene, and half-hourly seat watch, with explicit executable search paths, matching shell XDG roots, fleet-state logs, and separate manual-start and login-start choices.
@@ -1086,9 +1094,9 @@ Before the exit, `--dry-run` and the pre-exit report SHALL show that session as 
 That text SHALL NOT be stored as a session.
 The event log SHALL record the relaunch as pending before the exit, and SHALL append the id from the quit line only after the start succeeds.
 The tool SHALL send the exit and SHALL read the session from the resume line after the last shell echo of the start command this tool ran in that pane.
-That echo is the command this tool ran, quoted the same way as the start, matched as a whole line, after a leading `$` prompt is stripped.
+That echo is the command this tool ran, quoted the same way as the start, at the end of a line and after any shell prompt, as R-FLEET-224 defines.
 The fresh echo omits the session arguments, and the resume echo includes them.
-The last line that equals either echo is the anchor, including when that line is also a quit line.
+The last line that is either echo is the anchor, including when that line is also a quit line.
 A quit id SHALL be a match after that anchor.
 When the event log's last launch or relaunch for that pane records a resume of an id, that id is the session unless a quit line after that resume's echo names a different id.
 When that record is a fresh start, a quit line after the fresh echo is required, and none means no session.
@@ -1133,6 +1141,11 @@ A line already on the pane before that send SHALL NOT count as the rename.
 A kind whose `ready` is `unverified` SHALL fail the ready wait at once with that reason.
 `--session ID` and a parsed quit line SHALL log that id.
 A down relaunch SHALL still read only the last record.
+
+### R-FLEET-224: Start Echo and Quit Line Behind Any Shell Prompt
+
+A relaunch SHALL recognize the start echo and the quit line of R-FLEET-124 whatever shell prompt stands before them on the same line, including a themed or multi-segment one.
+A line whose text before the start command reads as ordinary words, or as another command after a `$` prompt, SHALL NOT count as the start echo.
 
 ### R-FLEET-125: Reallocate Existing Shares Between Fleets
 
@@ -1233,7 +1246,7 @@ The pane SHALL be the PANE argument when it is given, and that pane SHALL be at 
 The tool SHALL start the agent in its home, SHALL wait a bounded time until herdr reports it ready, and SHALL set its thread name.
 A `trusted_workspaces` kind SHALL be refused before start when its home is not listed in the kind's record, and the tool SHALL NOT write that record.
 A kind's `start_args` SHALL lead the arguments of every generated start and resume; a kind's own trust flag there SHALL be used only in folders of a repository the operator has already trusted, and the tool itself SHALL NOT write the record that flag makes the kind write.
-A `prompt_per_folder` kind whose trust record is absent SHALL start, and SHALL stop at the trust dialog with status `needs_trust` and exit 3, leaving the agent up and not sending the naming line.
+A `prompt_per_folder` kind whose trust record is absent SHALL start, and SHALL stop at the trust dialog with status `needs_trust` and exit 3, leaving the agent up and not sending the naming line; a relaunch of a running agent checks that record before the exit as R-FLEET-228 requires.
 That report SHALL name the pane, the trust step text, and the remaining command, which the operator runs after accepting the dialog.
 A non-zero `herdr agent start` whose error is `agent_not_ready` SHALL NOT be reported as a failed start.
 `--dry-run` on launch, relaunch, or stop SHALL print the generated commands and the checks' results and SHALL change nothing.
@@ -1255,6 +1268,7 @@ When the agent does not exit or become ready within the bound, the tool SHALL st
 An agent's configured captain, the quartermaster, the admiral, or the operator SHALL be the only callers that may launch, relaunch, or stop that agent.
 Only the quartermaster, the admiral, or the operator SHALL launch, relaunch, or stop a captain.
 The tool SHALL refuse any other caller, and SHALL refuse an agent acting on itself, identifying the caller by its herdr pane.
+The refusal of an agent acting on itself SHALL name who may act instead and, for a launch, relaunch, or stop, the command they run.
 The check guards against mistakes and is not a security boundary.
 
 ### R-FLEET-136: One Validating Writer for Entries
@@ -1379,6 +1393,28 @@ A held reason SHALL consume no cooldown and SHALL fire on the first tick after a
 Hourly duties and hang reasons SHALL keep their cadence, and the hourly wake SHALL list an empty board when applicable even while full.
 A full fleet SHALL collect neither an under-dispatch alarm nor a captain outcome miss.
 
+### R-FLEET-220: Seats With No Entry Are Counted by Kind
+
+A live seat with no agents-map entry and no backend record SHALL be counted, in wakes and capacity views, on the one cloud registry entry whose `kinds` lists its detected agent kind, as R-FLEET-052 counts an entry that names no `backend`, and SHALL be counted as `unassigned` when no entry or more than one lists it.
+A seat with a temporary-agent record (R-FLEET-221) SHALL belong to the recorded fleet.
+Any other seat a fleet's worker workspaces or watched names already hold SHALL stay with that fleet.
+Any other such seat SHALL belong to the only configured fleet when the host has one, else to the one fleet of the other agents in its herdr workspace.
+A seat with no such fleet SHALL be reported as `unattributed`, by name, and SHALL NOT be counted against any fleet.
+When a fleet's policy or agents map, or the temporary-agent records, cannot be read, no seat SHALL be placed by these rules, the reason SHALL be shown as a warning, and a start check SHALL go on as if no seat were placed rather than refuse.
+
+Rationale: Temporary seats run with no entry, and counting them as `unassigned` hides real use of a cloud plan that their kind can only have come from.
+
+### R-FLEET-221: Temporary-Agent Records
+
+`fleet_agents.py agent temp NAME` SHALL record a live seat with no agents-map entry in the fleet as that fleet's temporary agent, with its fleet, agent name, herdr pane, and start time.
+Only a caller allowed to launch the fleet's agents (a captain of the fleet, the quartermaster, the admiral, or the operator outside herdr) SHALL record one, and no agent SHALL record itself.
+The record SHALL be kept in local state on the host, never in the fleet configuration.
+A record SHALL match a live seat only by both agent name and pane, and every read that has the live herdr listing, except the read-only capacity view, SHALL remove, on disk, each record with no such seat, so the record ends with its seat and a later seat reusing the name is not held by it.
+A seat with an agents-map entry in the fleet, or a seat that is not live, SHALL be refused.
+A seat already recorded for a different fleet SHALL be refused unless the caller is the quartermaster or the operator.
+
+Rationale: A captain knows which fleet a temporary seat serves, and a record that lives only as long as the seat keeps that knowledge out of committed files.
+
 ## Detected Agent Requirements
 
 These requirements cover registration of named agents detected in the fleet's Herdr workspaces.
@@ -1409,6 +1445,27 @@ This requirement says where operator provenance is recorded.
 A fleet's decision log SHALL be the sole record of the provenance of that fleet's owner decisions, and no work product (code, requirements, specifications, feature files, or documentation) SHALL cite a decision-log card, letter, or ruling.
 System budget and resource allocation is not a fleet decision and is recorded by the quartermaster or admiral, except when a fleet's captain also acts as quartermaster, in which case that fleet's decision log records it.
 Every backend-capacity ruling SHALL be recorded in the backend registry configuration and the event log entry of the change that applies it, and decision-log entries and those backend-capacity event-log entries MAY cross-reference each other for discoverability and provenance reconciliation.
+
+## Policy Captain Requirements
+
+These requirements say which captains a fleet monitor policy may name, and when it may name none.
+[Policy Captains](fleet-setup-check.md#policy-captains) describes how each requirement is met.
+
+### R-FLEET-222: Policy Captain Names Match the Agents Map
+
+Policy `check` and the fleet setup check SHALL report as an error a policy captain, or an admiral acting as captain, whose name has no entry in the agents map of its work area, SHALL say when that name is the seeded placeholder, and SHALL name the command that sets the right name.
+A captain named `captain` whose map has that entry SHALL pass.
+With no agents map to compare, policy `check` SHALL warn about a placeholder name and pass.
+Other policy commands and the fleet monitor SHALL NOT refuse a policy for this, so a policy can be written before the map exists.
+
+Rationale: A name with no seat behind it gets every launch refused, with nothing that points at the policy.
+
+### R-FLEET-223: Admiral With No Captain and No Crew
+
+A policy with an admiral, no captains, and none of the admiral's acting-captain settings SHALL be valid, and policy `check` SHALL note that the fleet monitor watches no task board for it.
+A policy that sets only some of those settings SHALL be refused, naming the missing ones.
+
+Rationale: An admiral can direct other fleets with no crew of its own, while a half-filled setting is a mistake.
 
 ## Peer Requirements
 

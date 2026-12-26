@@ -78,6 +78,7 @@ agent_kinds:
     session_naming: "/rename {name}"
     title: "{name}"
     exit_command: "/exit"
+    exit_prompt: '^\s*(?:[│┃║|]\s*)?Background work is running\b'
     state_field: "agent_status"
     stall_ignore:
       - regex: '^\s*[✻✶✳✢✽·*]\s+\S+…\s+\(\d+[smh][^)]*tokens?\)\s*$'
@@ -118,12 +119,16 @@ agent_kinds:
     session_files:
       transcripts: "~/.claude/projects/{folder}"
       running: "~/.claude/sessions"
+      memory: "memory"
     notes: >-
       Verified live 2026-12-11.
       Session scope checked live 2026-12-19 on Claude Code 2.1.345 with throwaway sessions in scratch folders: a session is filed as ~/.claude/projects/<slug>/<uuid>.jsonl, where <slug> is the resolved start folder with each character other than an ASCII letter or digit replaced by one hyphen; --resume <uuid> from another folder, headless or interactive, still found it and kept writing it under the old folder; after the file was moved to the new folder's slug, --resume <uuid> from the new folder resumed it there; an interactive resume does not write the transcript until the first turn, and ~/.claude/sessions/<pid>.json holds sessionId and cwd while the process runs and is removed at exit.
       A brief saying 'show me the plan, do not edit' only drafts.
       A new /goal replaces the active one and restarts the goal timer.
       After Esc the goal stays active, so /goal resume continues it.
+      Memory location read on 2026-12-25 from the Claude Code documentation (code.claude.com/docs/en/memory, Storage location) and not checked live: ~/.claude/projects/<project>/memory, where <project> comes from the git repository, shared by its subfolders and worktrees, or from the start folder outside a repository; the tool does not follow autoMemoryDirectory or CLAUDE_CONFIG_DIR.
+      exit_prompt is unverified: no screen of that prompt has been captured.
+      Its words come from the operator's report in dotagents issue 157, and the same words were found on 2026-12-25 in the installed Claude Code 2.1.352 program file, which does not show where they appear on the screen.
 
   codex:
     verified: true
@@ -357,6 +362,8 @@ agent_kinds:
     session_naming: "/rename {name}"
     title: "{name} - grok"
     exit_command: "/quit"
+    # grok usage --json takes 6 to 28 seconds and a reader may stop it at 60, so it reports its own error first.
+    meter_timeout_seconds: 70
     state_field: "agent_status"
     stall_ignore:
       - regex: '^\s*[\u2800-\u28ff]\s+.*…\s+\d+(\.\d+)?[smh]\s.*\[stop\]\s*$'
@@ -410,7 +417,7 @@ agent_kinds:
       Ctrl+C cancelled a running turn ('Turn cancelled by user') and left it done.
       /quit printed 'grok --resume <uuid>'; --trust --resume <uuid> restored the transcript and a later /quit printed the same id.
       Checked live 2026-12-22 on grok 2.0.25 in throwaway repos (#160): fleet_agents.py agent launch started the seat, passed the ready wait, and set the title '<name> - grok' in about 8 s; agent relaunch NAME resumed the id from the quit line and agent relaunch NAME --session <uuid> resumed it in the same folder, with the transcript restored; agent stop logged the id.
-      The quit-line read needs the start echo on a line of its own after a '$ ' prompt; under a themed zsh prompt ('➜  folder git:(master) grok --trust') a launch's relaunch stopped with 'the quit line had no session'.
+      The quit-line read finds the start echo after any shell prompt on its line, such as a themed zsh prompt ('➜  folder git:(master) grok --trust').
       /compact shows the spinner line '⠙ Compacting…' with elapsed time, then 'Compacting conversation…' and 'Compaction completed in 5.3s.', and a resume shows 'Context compacted'; compacting keys on the spinner line, because 'Compacting conversation…' stays on screen afterwards.
       The stall samples and the header token count ('27k / 256k │ [Dashboard]') are real pane lines from that run.
       A session's transcript is ~/.grok/agent-host/projects/<slug>/agent-transcripts/<id>/<id>.jsonl, where <slug> is the resolved start folder with each run of characters other than ASCII letters or digits replaced by one - and no leading -; its state is ~/.grok/agent-host/sessions/<id>/ (meta.json, session.sqlite) whatever the folder, and running sessions are listed in ~/.grok/active_sessions.json.
@@ -442,6 +449,10 @@ agent_kinds:
 #   Omit it when the empty-box check has a real fixture.
 #   A launch with no launch template is refused before start, so this wait is not reached on that path.
 # exit_command: string - Optional command to exit the agent.
+# exit_prompt: regex string - Matched against each visible line added after the exit command was sent.
+#   A match means the kind asks for an answer before it exits, so the relaunch or stop ends with an error;
+#   the tool never answers it and never resends the exit onto it.
+#   Say in notes whether the pattern was checked against a captured screen.
 #
 # state_field: string - Which herdr field holds the agent state.
 #
@@ -496,7 +507,9 @@ agent_kinds:
 #   Record the date and source of the finding in notes, and say when it was not checked live.
 # session_files: object - For a start_folder kind whose sessions a relaunch can move to the agent's home.
 #   transcripts: folder of <id>.jsonl and an optional <id>/ folder; running: folder of one JSON record per running
-#   process with sessionId and cwd.
+#   process with sessionId and cwd; memory: optional name of the memory folder inside transcripts, which a relaunch
+#   into a new home copies.
+#   For memory, {folder} is the main checkout of the start folder's git repository, else the start folder.
 #   ~ is the user's home; {folder} is the resolved start folder with each character
 #   other than an ASCII letter or digit replaced by -.
 #

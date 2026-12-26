@@ -314,6 +314,7 @@ Each agent kind defines:
 - `compacting`: a regex matched against the pane tail that identifies a compacting agent, used by the wake precondition (see Fleet Monitor Daemon).
 - State field: which herdr field holds the agent state.
 - `stall_ignore`: regexes for self-updating text (elapsed-time counters, spinners, token counts) removed from a pane's output tail before the stall hash.
+- `meter_timeout_seconds`: optional integer, minimum 1; the default meter timeout of a budget pool whose members all name this kind ([The Watch](fleet-budget.md#the-watch)); grok sets 70, since `grok usage --json` takes up to about 30 seconds and its own reader may stop it at 60.
 
 A kind's delivery and relaunch commands count as verified only after a live run against a test agent of that kind, which catches integration problems that mock profiles miss.
 The verification agent runs those live checks, may propose changes to the kinds or commands, and accepted proposals are folded into `agent-kinds.yaml`.
@@ -357,7 +358,7 @@ The kickoff script prints YAML, which people read as easily as plain text and te
 The script uses `AGENT_WORK_ROOT` when it is set; otherwise it discovers the work root by walking up from cwd as the fleet configuration rules define; if both fail it exits with an error naming both.
 A legacy kinds file is refused with the migration diagnostic of R-FLEET-071; it never supplies identities.
 Work-root discovery works inside repository checkouts, but kickoff identity requires running from the agent's own folder.
-When a fleet is named with `--fleet` or `FLEET_MONITOR_FLEET` and one of its captains has the work root as its `work_area`, the script takes the captain name and the board path, the policy's `work.todos`, from that fleet's policy; a work root no captain of the fleet uses keeps the defaults, and a missing or invalid policy is an `Error:` line, with the defaults applied.
+When a fleet is named, as [Fleet Name](fleet-config.md#fleet-name) defines, and one of its captains has the work root as its `work_area`, the script takes the captain name and the board path, the policy's `work.todos`, from that fleet's policy; a work root no captain of the fleet uses keeps the defaults, and a missing or invalid policy is an `Error:` line, with the defaults applied.
 The top-level keys are `kickoff`, `liveness`, `todos`, `inbox`, `rules` (which also holds `gates` and `task_start_ritual`), `repos`, `evergreen` for the captain, `decision_log` only when `agents/_data/decisions.yaml` is missing, `skills_checkout` as [Skills Sync](fleet-setup-check.md#at-kickoff) defines, `done`, and the summary line of [Agent-Friendly Output](cli-tolerance.md#agent-friendly-output), which parses as the key `Summary`.
 Liveness is skipped with a note outside herdr (`HERDR_ENV` not `1`), and the script exits 1 when any section failed, still printing the YAML.
 Kickoff reads live state, with truncation and explicit "read the file" pointers; its only layout repair is the shared [known-agent inbox creation](fleet-config.md#missing-inboxes).
@@ -409,7 +410,8 @@ XDG layout:
 The policy has a `captains` list, one entry per captain with its `name`, `work_area`, `inbox`, `workspace_id`, and `worker_workspace_id`; the todos path is relative to each captain's `work_area`, so the installed daemon needs nothing from any checkout.
 Captain names and `worker_workspace_id` values are each unique across the list, and a captain added with `set captains.<next index>.work_area` is seeded with the first unused name of `captain`, `captain2`, and so on and the first unused workspace of `w1`, `w2`, and so on.
 A one-captain fleet has a list of one.
-An empty `captains` list uses the admiral as acting captain when its `work_area`, `workspace_id`, and `worker_workspace_id` are configured; without those inputs, validation refuses the policy.
+An empty `captains` list uses the admiral as acting captain when its `work_area`, `workspace_id`, and `worker_workspace_id` are configured.
+[Policy Captains](fleet-setup-check.md#policy-captains) defines an admiral without those settings, and how `check` compares captain names with the agents map.
 Every captain in the list gets the full wake evaluation against its own board, with its own state, cooldown, and rate limit; its long wakes go to its own `inbox`.
 List items are addressed by index in `fleet-monitor-policy set`, for example `captains.0.name`.
 Setting a field at the next free index of any list adds an item there: a captain is seeded from its `work_area` as above, and an item of any other list, such as `schedule.duties`, starts empty, so one `set` call gives all its required fields, for example `set schedule.duties.0.name hygiene-count schedule.duties.0.every_minutes 60 schedule.duties.0.result_file hygiene.yaml schedule.duties.0.max_age_minutes 90`.
@@ -438,6 +440,8 @@ The hang watch reuses the stall hash with each kind's `stall_ignore`, the name m
 - An instance serves every captain in its `captains` list, which is how the quartermaster watches every captain on a host; each captain's long wakes go to that captain's `inbox`.
 - Wakes are batched per captain: every stall and blocked reason for that captain's watched agents in a tick goes into one logical wake, and the daemon sends at most one wake per captain per `hang_watch.min_minutes_between_wakes` (default 30).
   A pane that looks idle is read before it is called idle, since a stalled agent can look finished.
+- The pane-ID fallback keeps a saved agent whose name vanished only while its pane's foreground process group is not its shell, by `herdr pane process-info`; a pane back at its shell prompt means the agent exited, as after `fleet_agents.py agent stop`, so its tracked state is dropped and it never yields `stall-likely`.
+  When `process-info` cannot be read, the fallback is kept, as before.
 
 A duty wake instance has a `schedule` of duties and a `quartermaster` or `admiral` identity.
 Each timed duty's tool runs from a systemd user timer and writes its result file under an XDG state path; the daemon wakes the assigned role with pointers to the result files, which that role only reads.
@@ -1107,6 +1111,7 @@ It considers only unnamed seats, and never a pane that another missing name also
 Exactly one seat is renamed with `herdr agent rename <pane> <name>`, the daemon treats it as named for the rest of the tick, and the captain's wake warns `seat-name-restored: <name> on <pane> by <anchor | kind and cwd | kind, cwd, and pane id>`.
 No seat, more than one with no tie broken by pane id, a pane two names claim, a failed rename, or a herdr without `agent rename` is reported once per episode as `seat-name-unrestored: <name>: <why>`, in the captain's next wake and as one fleet event-log line; the daemon never guesses, and the episode ends when the name is listed again.
 The daemon tries on every tick, so its first tick after start restores names lost while it was down.
+Every tick, before that check, the daemon drops the `seat_anchor` entry of any name no seat in the listing carries when the anchor's `server_instance` equals the current instance and its `pane_id` is at its shell prompt under the fallback rule of the hang watch; the agent has exited, so no seat remains to restore, and a stopped seat leaves no anchor behind.
 
 ### Optional Hierarchy and Role Resolution
 
@@ -1159,7 +1164,7 @@ Its keys are:
   - `money`: boolean, default false; true for a money pool such as paid extra usage or API credit.
   - `meter`: mapping, required:
     - `command`: list of strings, required; argv, run without a shell, that prints the pool's usage as YAML.
-    - `timeout_seconds`: integer, minimum 1, default 10.
+    - `timeout_seconds`: integer, minimum 1; when omitted, the default of [The Watch](fleet-budget.md#the-watch) applies, which is 10 unless every member names one agent kind with its own `meter_timeout_seconds`.
     - `max_age_seconds`: integer, minimum 1, default 1800; the age past which a recorded reading is stale.
   - `allowance`: mapping, optional; the operator's setting, and a pool without it opens no notional work except under a grant:
     - `reserve_percent`: integer, 0 to 100, default 15.

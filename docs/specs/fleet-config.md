@@ -6,7 +6,7 @@ This specification defines the fleet configuration file `fleet-config.yaml` and 
 It moved out of [Agent Fleet Coordination](agent-fleet.md#fleet-configuration-and-agent-file-layout) to keep that document within the line limit.
 The fleet requirements stay in [Agent Fleet Coordination Requirements](agent-fleet-requirements.md); lane outcomes are in [Peer Agents in Lanes Requirements](peer-agents-requirements.md).
 
-Traces To: R-FLEET-003, R-FLEET-004, R-FLEET-006, R-FLEET-013, R-FLEET-019, R-FLEET-020, R-FLEET-052, R-FLEET-067 through R-FLEET-076, R-FLEET-124, R-FLEET-126 through R-FLEET-139, R-FLEET-184 through R-FLEET-187, R-META-006, R-META-010, R-META-015
+Traces To: R-FLEET-003, R-FLEET-004, R-FLEET-006, R-FLEET-013, R-FLEET-019, R-FLEET-020, R-FLEET-052, R-FLEET-067 through R-FLEET-076, R-FLEET-124, R-FLEET-126 through R-FLEET-139, R-FLEET-184 through R-FLEET-187, R-FLEET-221, R-FLEET-224, R-FLEET-226 through R-FLEET-229, R-META-006, R-META-010, R-META-015
 
 ## Purpose
 
@@ -35,7 +35,7 @@ kinds: {}
 - `kinds`: the agent-kinds map, in the form the former override's `agent_kinds` section had, merged key by key over the built-in kinds.
 - `roles`: project role definitions merged over the [shipped role catalog](fleet-roles.md#project-roles).
 - `fleet`: an optional fleet identity override, separate from agent names, under [Fleet Identity](fleet-roles.md#fleet-identity).
-- `setup`: setup answers, including `envoy: declined` under [Fleet Setup Check](fleet-setup-check.md), and `skills_sync` with `skills_sync_at` under [Skills Sync](fleet-setup-check.md#skills-sync).
+- `setup`: setup answers, including `envoy: declined` and `fleet_monitor: declined` under [Fleet Setup Check](fleet-setup-check.md), and `skills_sync` with `skills_sync_at` under [Skills Sync](fleet-setup-check.md#skills-sync).
 - `agents`: the optional map of intended agent setup, defined in [Agents Map](#agents-map).
   It is read from the selected file.
 - `relays` and `routine_work`: who may hand the fleet's captains routine work and what that work may be, defined in [Trusted Relays and Routine Work](fleet-roles.md#trusted-relays-and-routine-work).
@@ -162,7 +162,9 @@ The owner migrates the old personal layout by hand.
 
 Traces To: R-FLEET-218
 
-A fleet tool that needs a fleet name and is not given one takes it from, highest first, `--fleet`, `FLEET_MONITOR_FLEET`, and the `fleet` key of the configuration that [Discovery and Precedence](#discovery-and-precedence) selects from cwd.
+A fleet tool that needs a fleet name and is not given one takes it from, highest first, `--fleet`, `FLEET_MONITOR_FLEET`, and the `fleet` key of the configuration that [Discovery and Precedence](#discovery-and-precedence) selects.
+A tool that has loaded its configuration, such as one with `--config`, reads the key from that loaded configuration and does not look the file up again from cwd.
+Kickoff reports an unusable name as `fleet name or configuration unusable`, and goes on with the defaults.
 A `fleets.yaml` that holds several fleets and no `fleet` key names no fleet.
 A defaulted name is reported with `note_default`; one from the configuration also names the file it came from.
 With none of the three, the tool fails as before, naming `--fleet` and `FLEET_MONITOR_FLEET`; a configuration that fails to load is reported as its own error.
@@ -400,6 +402,7 @@ Any other placeholder in a template is a configuration error that names the temp
 - `agent launch NAME [PANE]` starts a listed agent that is not running; it and `agent relaunch` take `--over-allocation` and `--budget-override`, the operator's overrides.
 - `agent relaunch NAME [--fresh] [--session ID]` exits the agent and starts it again in the same pane, resuming its session by default.
 - `agent stop NAME` exits the agent and leaves its tab open.
+- `agent temp NAME` records a live seat with no entry as the fleet's temporary agent, under [Seats With No Entry](backend-capacity.md#seats-with-no-entry) (R-FLEET-221); the callers `agent launch` allows may run it, a seat recorded for another fleet is moved only by the quartermaster or the operator, and it prints the row it wrote.
 - `agent check [--all]` reports differences between the map and what is running, faults first and the rest counted unless `--all` is given, as [Agent-Friendly Output](cli-tolerance.md#agent-friendly-output) describes.
 
 `entry` commands:
@@ -501,6 +504,7 @@ After that send, the exit requires the exit text on a new line or the process to
 When neither happens within a short bound and the agent is still the foreground, the exit is sent once more with `--again`, then fails with the pane's last lines and the remaining command.
 That resend, and every other fleet resend, passes `--again` and does not depend on the exit text being shorter than 20 characters.
 The exit is not typed once the shell is the foreground.
+[Prompts and Trust Around the Exit](#prompts-and-trust-around-the-exit) covers a prompt the exit opens and the wait that follows every exit.
 A line already on the pane before that send does not count as the rename.
 A kind whose `ready` is `unverified` fails the ready wait at once with that reason.
 `--session ID` and a parsed quit line log that id.
@@ -515,6 +519,7 @@ The checks before an exit:
   `--wait SECONDS` waits for its turn to end, and nothing interrupts a turn.
 - Its input box holds no unsent text, read through the herdr safe-send profile.
 - No dialog is open.
+- For a relaunch, the kind's trust record covers the home, as [Prompts and Trust Around the Exit](#prompts-and-trust-around-the-exit) describes.
 - A resume has a session value.
   Without one, and when the kind's session comes only from herdr, the tool stops with an `Error:` line that says `--fresh` needs direction to start without context, and it asks the operator.
   That error names the agent, says nothing was closed, and names both `--session ID` and `--fresh`.
@@ -526,9 +531,9 @@ The checks before an exit:
   That text is not stored as a session.
   The event log records the relaunch as pending, and appends the id from the quit line after the start succeeds.
   The tool sends the exit and reads the session from the resume line after the last shell echo of the start command this tool ran in that pane.
-  That echo is the command this tool ran, quoted the same way as the start, matched as a whole line, after a leading `$` prompt is stripped.
+  That echo is the command this tool ran, quoted the same way as the start, matched at the end of a line as [Start Echo Behind a Prompt](#start-echo-behind-a-prompt) defines.
   The fresh echo omits the session arguments, and the resume echo includes them.
-The last line that equals either echo is the anchor, including when that line is also a quit line.
+The last line that is either echo is the anchor, including when that line is also a quit line.
 A quit id is a match after that anchor.
 When the event log's last launch or relaunch for that pane records a resume of an id, that id is the session unless a quit line after that resume's echo names a different id.
 When that record is a fresh start, a quit line after the fresh echo is required, and none means no session.
@@ -561,6 +566,8 @@ The caller's herdr pane decides who may run the command (R-FLEET-135).
 An agent's configured captain, the quartermaster, the admiral, or the operator may launch, relaunch, and stop it.
 Only the quartermaster, the admiral, or the operator may do so for a captain.
 The tool refuses any other caller, and it refuses an agent acting on itself.
+That refusal names the captain, the quartermaster, the admiral, and the operator, as far as each may act and is another agent; for launch, relaunch, and stop it also gives the command one of them runs, `fleet_agents.py agent ACTION NAME`.
+The tool has no detached self-relaunch.
 The same way the budget grant check does, this guards against mistakes and is not a security boundary.
 
 `agent check` reports each difference with the command that settles it (R-FLEET-132):
@@ -576,11 +583,63 @@ The same way the budget grant check does, this guards against mistakes and is no
 Herdr does not report a model or an effort, so the check lists both as `unverified` and never claims they match.
 It exits 3 when it finds `unlisted`, `wrong_kind`, `wrong_home`, or `unmapped`, and 0 otherwise.
 
+### Start Echo Behind a Prompt
+
+Traces To: R-FLEET-224
+
+The fresh and resume echoes match by the generated command text, not by the prompt.
+The command must end the line, apart from trailing spaces, and only whitespace or the start of the line may stand directly before it.
+Any other text before it is taken as a shell prompt, such as `➜  name git:(branch)` or a multi-segment one, with two exceptions:
+
+- Text made only of ASCII letters, digits, underscores, spaces, and `,.:;!?'•*-` is a sentence, as in `To continue, run codex resume <uuid>`.
+  A prompt made only of those characters is therefore not recognized.
+- Text that holds a `$` followed by a space and more text is another command after a prompt, as in `$ man codex`.
+
+The quit line needs no such rule: its pattern matches anywhere on a line after the anchor.
+
+## Prompts and Trust Around the Exit
+
+Traces To: R-FLEET-226, R-FLEET-227, R-FLEET-228
+
+### A Prompt the Exit Opens
+
+A kind may set `exit_prompt`, a regular expression over the visible screen that matches a line of the prompt the kind opens in answer to its exit command.
+Only claude sets it, for the prompt that says background work is running; its `notes` say what evidence the pattern rests on.
+
+The tool reads the visible screen before the exit, then looks for the prompt on every poll while the exit lands, once more before the `--again` resend, and on every poll while it waits for the process to leave.
+The prompt shows when a line added to the screen since that first read matches `exit_prompt`, or when herdr reports a seat of a kind with `exit_prompt` as blocked, which covers a prompt whose text the pattern misses.
+A line that was on the screen before the exit does not count, so transcript text that quotes the prompt is not one.
+The tool then stops with the last step `exit sent`, the remaining commands, and an `Error:` line that quotes the matched line, names the pane, and says to keep the session open in that pane, let the background work finish or stop it, and run the command again.
+It types nothing more.
+The resend also passes `herdr_send.py`'s own proof of an empty input box.
+
+### The Old Process is Gone
+
+After every exit, for a stop and for a relaunch with or without a session move or `--fresh`, the tool waits within the exit-clear bound until the pane's shell is the foreground and herdr no longer lists the name.
+A bound that runs out is the timed-out report, with the last step `exit sent`.
+Before an up relaunch moves or starts anything, it reads both conditions once more; when either fails, it stops with `NAME is not offline in PANE`, naming `agent stop NAME` and then `agent relaunch NAME`.
+A down relaunch has the same wait before its start.
+
+### Trust Before the Exit
+
+For a `prompt_per_folder` kind, an up relaunch reads the kind's trust record for the home before it waits for a turn or sends anything, by the rules `agent launch` uses.
+`--dry-run` and the pre-exit checks show the result as `trust`:
+
+- `trusted`: the record covers the home.
+- `running in the home`: the record does not cover the home, but a seat of the same kind already runs there, so it has passed the dialog, and the relaunch goes on.
+- `not checked`: the kind's `record` names no file this tool can read, and the relaunch goes on.
+
+Otherwise the relaunch refuses, in a dry run too, and nothing is closed.
+The `Error:` line gives the operator's way forward: in another pane, create the home and start the kind there, accept the dialog, exit it, and run the relaunch again.
+When that start shows no dialog, the kind trusts the home in a way its record does not show, and the line names `agent stop NAME` and then `agent relaunch NAME`, which starts without this check and stops at `needs_trust` if a dialog does show.
+A down relaunch has nothing to exit, so it does not refuse; it stops at the dialog as `agent launch` does.
+
 ## Renaming an Agent
 
 Traces To: R-FLEET-210, R-FLEET-211, R-FLEET-212
 
 `fleet_agents.py entry rename OLD NEW [--dry-run] [--fleet NAME]` renames one configured agent.
+[Fleet Rename](fleet-rename.md) renames the whole fleet.
 It shares the plan, checks, and writers of [Turning an Agent Into a Lane](agent-fleet.md#turning-an-agent-into-a-lane), keeping the agent's lane, if it has one.
 
 The command first builds the whole plan and runs every check, writing nothing:
@@ -606,12 +665,13 @@ The plan has these steps, in order; a step already in its end state is left out:
 
 Output is a YAML mapping of `agent`, `new_name`, `dry_run`, `steps`, `relaunch`, and, for a kind whose `session_scope` is `start_folder`, `sessions`.
 `relaunch` is the command `fleet_agents.py agent launch NEW` that starts the agent in its new home.
-`sessions` names the folder that holds the kind's sessions and memory for the old home and the folder the kind uses for the new home, from the kind's `session_files.transcripts`, and says to move or link the old folder before the launch to keep them; the tool never writes there.
+`sessions` names the folder that holds the kind's sessions and memory for the old home and the folder the kind uses for the new home, from the kind's `session_files.transcripts`, and says that `agent launch` moves and copies nothing, so the operator moves or links the old folder before the launch to keep them; the rename never writes there.
+Only a relaunch of a running agent copies memory, as [Memory Copy](#memory-copy) describes, and a renamed agent is stopped.
 A kind with no `session_files` gets a `sessions` note that its sessions stay filed under the old folder.
 
 ## Relaunch Into the Configured Home
 
-Traces To: R-FLEET-184, R-FLEET-185, R-FLEET-186, R-FLEET-187, R-FLEET-214, R-FLEET-215
+Traces To: R-FLEET-184, R-FLEET-185, R-FLEET-186, R-FLEET-187, R-FLEET-214, R-FLEET-215, R-FLEET-227, R-FLEET-228, R-FLEET-229
 
 The requirements are in [Relaunch Into the Configured Home Requirements](relaunch-home-requirements.md).
 
@@ -623,6 +683,7 @@ Each kind in `skills/agent-fleet/references/agent-kinds.yaml` may set these keys
 - `session_files`: where a `start_folder` kind keeps its files, for a kind whose sessions the tool can move.
   `transcripts` is the folder that holds `<id>.jsonl` and an optional `<id>/` folder for one start folder.
   `running` is the folder that holds one JSON record per running process, with `sessionId` and `cwd` fields.
+  `memory` is the optional name of the memory folder inside `transcripts`, for a kind whose memory a relaunch copies; only claude sets it.
   A leading `~` is the user's home.
   `{folder}` is the resolved start folder with each character other than an ASCII letter or digit replaced by one `-`, so `/.` becomes `--`.
 A `start_folder` kind whose start folder is held where moving files cannot change it has no `session_files`, so its relaunch into a new home refuses (R-FLEET-185).
@@ -642,8 +703,7 @@ This applies to an up relaunch that resumes, so not to `--fresh` or to a down re
    When the one transcript found is already in the home's `transcripts`, no move is needed: the relaunch resumes as one without a move, and the pre-exit checks show `session_move` with that `source` only when a move was planned.
    A failed check stops with an `Error:` line, sends nothing, records nothing, and leaves the agent running.
    When the id comes from the exit line, it is not known until after the exit, so these checks run only after it.
-5. After the exit and the existing wait for the shell and the released name, and once the session id is known, the tool checks that the pane's shell is the foreground and herdr no longer lists the name.
-   When either fails, it stops: `NAME is not offline in PANE; nothing was moved`, naming `agent stop NAME` and then `agent relaunch NAME`.
+5. After the exit, and once the session id is known, the tool confirms that [the old process is gone](#the-old-process-is-gone).
 6. The id must have the UUID form 8-4-4-4-12 of hex digits, so it cannot name another path.
 7. The source is `<id>.jsonl` in the old folder's `transcripts`, with the `<id>/` folder beside it when one exists.
    When that file does not exist, the tool looks for `<id>.jsonl` in every folder the `transcripts` template names, with `{folder}` matching any one folder name, such as `~/.claude/projects/*/<id>.jsonl` (R-FLEET-215).
@@ -657,11 +717,33 @@ This applies to an up relaunch that resumes, so not to `--fresh` or to a down re
    After it reaches ready and the naming send took, the tool polls, within the exit-seen bound, the `running` folder for a record whose `sessionId` is the id and whose `cwd` resolves to the home.
    The record is written by the process and removed when it exits, so a match is the started agent.
 
-A stop at steps 5 through 8 comes after the exit, so the tool appends `agents stop NAME pane=PANE session=ID` first; a later `agent relaunch NAME` then resumes that id as a down relaunch, which does not move files.
+A stop at steps 5 through 8 comes after the exit, so the tool appends `agents stop NAME pane=PANE session=ID` first; a later `agent relaunch NAME` then resumes that id as a down relaunch, which does not move files or copy memory.
 The `Error:` line names the path at fault and the remedy, and no session file is overwritten or deleted.
 
 A confirmed resume reports the session, as before, and adds `moved` with the `from` and `to` transcript folders.
 An unconfirmed start logs `session=unknown`, reports `session: null` and `resumed: false`, and exits 1 with an `Error:` line that names `agent relaunch NAME --session ID`.
+
+### Memory Copy
+
+Traces To: R-FLEET-229
+
+An up relaunch, with or without `--fresh`, copies memory when the kind sets `session_files.memory` and the live seat is of that kind.
+It runs after [the old process is gone](#the-old-process-is-gone) and any session move is done, and before the start, because Claude loads memory when a session starts.
+
+The kind files memory by project, not by start folder: `{folder}` in `transcripts` is here the main checkout of the git repository that holds the folder, so a repository's subfolders and linked worktrees share one memory folder, and outside a repository it is the folder itself.
+The target is that folder for the home.
+The sources, in order, are that folder for the live `cwd`, and the memory folder beside the transcript when the session is moved, which differs after the agent's folder was renamed.
+A source that does not exist, or that is the target, also through a link, is left out, and with none left there is no copy, as when the old folder and the home are in one repository.
+
+The tool creates each file it copies, with its times and mode, and never opens an existing file for writing.
+A file already at the target is kept; when its content differs, it is reported.
+A link or other special file is not copied.
+A file that cannot be copied is reported, its partial copy is removed, and the rest are still copied.
+The sources are never changed or removed.
+
+`--dry-run` and the pre-exit checks show `memory_copy` with the `from` folders and the `to` folder.
+The result adds `memory` with the same folders, the number of files `copied`, and the `kept` and `failed` paths when there are any.
+Kept and failed files also print a `Note:` line at the time of the copy, and the relaunch goes on.
 
 ## Backend Source
 

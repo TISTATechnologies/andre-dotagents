@@ -5,6 +5,7 @@ Spec: docs/specs/fleet-config.md, Agent Tool.
 
 from __future__ import annotations
 
+import argparse
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
@@ -13,8 +14,8 @@ from typing import TextIO
 
 from fleet_config import unique_named
 
-from . import (agent_run, backend_allocation, backends, cli_tolerance, eventlog, fleet_config, kinds,
-               lane_entry, yaml_lite)
+from . import (agent_run, agent_temp, backend_allocation, backends, cli_tolerance, eventlog, fleet_config,
+               fleet_rename, kinds, lane_entry, yaml_lite)
 from .errors import EXIT_ERROR, EXIT_USAGE, FleetError
 from .names import FLEET_SYNONYMS, require_fleet
 from .paths import config_dir, state_dir
@@ -44,6 +45,9 @@ class Io:
     send_run: Callable[[list[str]], tuple[int, str, str]] | None = None
     mono: Callable[[], float] | None = None
     sleep: Callable[[float], None] | None = None
+    # The scheduler queries of a fleet rename; None means this host's own.
+    units_run: Callable[[list[str]], tuple[int, str, str]] | None = None
+    system: str | None = None
 
 
 INPUT_EXAMPLE = """agent:
@@ -67,6 +71,9 @@ def main(argv: list[str], io: Io) -> int:
     _check_arguments(io, args, rejected)
     cli_tolerance.arguments_checked()
     try:
+        if args.group == "fleet":
+            fleet_rename.run(io, args, _entry_api())
+            return 0
         fleet = require_fleet(args.fleet, io.env, io.cwd)
         io = replace(io, env={**io.env, "FLEET_MONITOR_FLEET": fleet})
         if args.group == "agent":
@@ -82,6 +89,7 @@ def _check_arguments(io: Io, args, rejected: list[str]) -> None:
     """Report the usage errors that need no file, before a batch runs any operation."""
     if args.group == "agent":
         agent_run.check_arguments(io, args, _usage)
+    if args.group != "entry":
         return
     if rejected:
         _usage(io, f"a positional value for args is ambiguous; use entry set {args.name} args --arg VALUE")
@@ -191,6 +199,7 @@ def _parser():
     groups = parser.add_subparsers(dest="group", required=True)
     entry = groups.add_parser("entry", help="Edit the agents map")
     _agent_parser(groups.add_parser("agent", help="Launch, relaunch, stop, or check agents"))
+    fleet_rename.add_parser(groups)
     commands = entry.add_subparsers(dest="entry_command", required=True)
     listing = _fleet(commands.add_parser("list", help="List entries"))
     listing.add_argument("--captain", "--lead", help="Only entries dispatched by this captain")
@@ -235,7 +244,7 @@ def _parser():
 
 
 def _agent_parser(agent) -> None:
-    """Add launch, relaunch, stop, and check."""
+    """Add launch, relaunch, stop, temp, and check."""
     commands = agent.add_subparsers(dest="agent_command", required=True)
     launch = _fleet(commands.add_parser("launch", help="Start a listed agent that is not running"))
     launch.add_argument("name")
@@ -255,6 +264,9 @@ def _agent_parser(agent) -> None:
     stop.add_argument("name")
     stop.add_argument("--wait", type=float, help="Seconds to wait for a working turn to end")
     stop.add_argument("--dry-run", action="store_true")
+    temp = _fleet(commands.add_parser("temp", help="Record a live seat with no entry as this fleet's temporary agent",
+                                      epilog=agent_temp.EXAMPLE, formatter_class=argparse.RawDescriptionHelpFormatter))
+    temp.add_argument("name")
     cli_tolerance.output.add_output_switches(
         _fleet(commands.add_parser("check", help="Report differences between the map and live agents")))
 
@@ -363,14 +375,16 @@ def _validate(io: Io, _args, fleet: str) -> None:
     _emit(io, {"valid": True, "path": str(path)})
 
 
+def _entry_api() -> lane_entry.Api:
+    return lane_entry.Api(loaded=_loaded, find=_find, write=_write, append=_append, emit=_emit)
+
+
 def _lane(io: Io, args, fleet: str) -> None:
-    lane_entry.run(io, args, fleet, lane_entry.Api(loaded=_loaded, find=_find, write=_write, append=_append,
-                                                   emit=_emit))
+    lane_entry.run(io, args, fleet, _entry_api())
 
 
 def _rename(io: Io, args, fleet: str) -> None:
-    lane_entry.rename(io, args, fleet, lane_entry.Api(loaded=_loaded, find=_find, write=_write, append=_append,
-                                                      emit=_emit))
+    lane_entry.rename(io, args, fleet, _entry_api())
 
 
 def _loaded(io: Io) -> tuple[object, Path, dict]:

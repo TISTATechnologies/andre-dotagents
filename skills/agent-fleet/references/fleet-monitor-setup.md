@@ -4,6 +4,7 @@
 
 This document gives the steps to install, start, check, read, and stop the fleet-monitor daemon and its watchdog and quartermaster jobs as systemd or launchd user services.
 
+A fleet that runs without the monitor on purpose records `setup.fleet_monitor: declined` in its fleet configuration, and the setup check stops reporting the unit until that setting is removed.
 Rules behind these steps: [Fleet Daemon Rules](fleet-daemon-rules.md) and [Quartermaster Interfaces](quartermaster-interfaces.md).
 
 ## Paths
@@ -295,6 +296,19 @@ trap - EXIT
 
 For a move that already reached the new folder, use the maintained mover's recovery record rather than rerunning this old-folder fallback.
 
+## Rename a Fleet
+
+Stop the fleet's units and agents, look at the plan, then rename it:
+
+```bash
+python3 ~/.agents/skills/agent-fleet/scripts/fleet_agents.py fleet rename <old> <new> --dry-run
+python3 ~/.agents/skills/agent-fleet/scripts/fleet_agents.py fleet rename <old> <new>
+```
+
+Then do each item of the printed `by_hand` list; it holds the unit commands for this host.
+A rename that stops partway prints one command that finishes it and one that undoes it.
+[Fleet Rename](../../../docs/specs/fleet-rename.md) lists what the command changes.
+
 ## Budget Watch and Check-In
 
 Install one budget watch for the quartermaster's fleet, whose policy declares the shared pools.
@@ -462,6 +476,37 @@ A pane caller must be the configured quartermaster, and its command must pass th
 The skill ships no meter reader, so the allowlist has no entries; only the operator sets meter commands until a reader is added.
 Every meter command change is recorded as `METER-COMMAND` in the quartermaster's event log.
 Existing operator commands keep running without an allowlist check on reads.
+
+### Worked Example: A Grok Pool
+
+Grok's weekly limit fits one pool with a 168-hour window:
+
+```yaml
+budget:
+  pools:
+    - name: grok
+      window_hours: 168
+      members:
+        - agent_kind: grok
+      meter:
+        command:
+          - grok-meter
+```
+
+`grok-meter` is a small reader the operator writes and installs on the path; the skill does not ship it.
+It runs Grok's own `grok usage --json` with a fixed argv, no shell, and stdin closed, and it never reads Grok's credential files, leaving sign-in to the `grok` tool.
+It maps the JSON that command prints to the meter's YAML keys:
+
+- `usedPercent` becomes `used_percent`.
+- `resetsAt` becomes `resets_at`, as a UTC timestamp.
+- `resetsAt` minus 168 hours becomes `window_start`.
+- A `status` that does not report success, or a `partialFailure` of true, makes the reader exit non-zero, so the reading is unreadable.
+- `plan` and `period` are not mapped; check them by hand when the plan changes.
+- `payAsYouGo` (`mode` and `usedCents`) is not mapped; paid spend needs its own amount pool and meter.
+
+The example sets no `meter.timeout_seconds`.
+Every member names the `grok` kind, whose built-in `meter_timeout_seconds` is 70, so the watch waits 70 seconds.
+`grok usage --json` takes up to about 30 seconds, and a reader that stops it at 60 still reports its own error before the watch gives up.
 
 Use `fleet_budget.py add grant <pool> <amount> --until <time> --quartermaster-call` for a non-money grant from the quartermaster's pane.
 The policy `grant` subcommands and `budget.grants` are retired; grant history lives in the budget record store.

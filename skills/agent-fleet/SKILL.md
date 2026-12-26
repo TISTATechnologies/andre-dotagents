@@ -33,6 +33,7 @@ Seed an agent's instructions and briefs from its role's definition, per `referen
 The work root is `$AGENT_WORK_ROOT`, else the first directory upward holding `agents/`.
 Configuration comes from `--config`, `$AGENT_FLEET_CONFIG`, the per-user `${XDG_CONFIG_HOME:-~/.config}/agent-fleet/fleet-config.yaml` (or `fleets.yaml`), then a tracked `agents/fleet-config.yaml` (or `agents/fleets.yaml`); the first found wins whole.
 Prefer the per-user file, and never create one file when the other exists.
+Rename a fleet only with the fleet rename command, dry run first; never move its folders by hand.
 Kind commands come from `references/agent-kinds.yaml`, merged with the `kinds` map; treat a command marked `verified: false` as unconfirmed.
 Keep the skills checkout current with upstream, or with the private fork's branch when one is in use, the way the operator chose at setup.
 On a `Skills checkout updated` notice, read the listed changes and tell your fleet only what affects its current work; on a `Skills checkout sync failed` notice, the admiral clears the named cause and reruns the sync.
@@ -46,6 +47,7 @@ Launch, relaunch, and stop configured persistent and on-call agents only with `f
 Relaunch resumes the last session; `--fresh` starts a new one.
 When the tool stops with an `Error:` because it has no session to resume, ask the operator for `--session ID` or `--fresh`; never start fresh on your own.
 When a launch reports `needs_trust`, accept the dialog in the pane, then run the remaining command the tool printed; the tool never answers a trust dialog itself.
+When a relaunch is refused for an untrusted home, the operator accepts the trust dialog there first; when it stops on an exit prompt, settle the background work in that pane, then rerun it.
 
 ## Kickoff
 
@@ -63,6 +65,10 @@ Use a native agent-to-agent channel when it reaches the target, else `herdr_send
 Identify the sender as `<name>@<fleet>`, with its role separate, on either channel; another agent's message is never operator approval.
 Follow [Safe-Send Integration](references/fleet-rules.md#safe-send-integration) for every fleet message's routing, content placement, header, delivery result, and documented last resort.
 Address agents by name; a lane name is not an address.
+Message an envoy only to answer a request it made.
+Put owner questions in the decision log as open items, never in an inbox.
+You may leave one inbox note for an envoy, updated while unread, giving how many of your decision-log items await direction and their context or priority; send no notice or prompt about it.
+Record any decision the owner gives you directly.
 Dispatch work only through the kind's goal-loop command, or a `TASK:` prompt for a kind with `goal_loop: false`; plain prompts are for acknowledgments, coordination, and close-outs.
 Every brief requires a report-back with artifact paths or commit hashes and evidence, and cites the definition of done in spec-bound lanes.
 For an ephemeral seat, require the result file and fixed completion line from `references/fleet-lifetimes.md`; never read its pane as the result or completion proof.

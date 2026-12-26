@@ -32,17 +32,19 @@ Do not put `ephemeral` in an entry.
 
 ## Relaunch Into a New Home
 
-An agent cannot relaunch itself, because `/exit` would land in its own pane; another agent or the operator runs `fleet_agents.py agent relaunch`.
+An agent cannot relaunch itself, because `/exit` would land in its own pane; another agent allowed to act on it, or the operator, runs `fleet_agents.py agent relaunch NAME`, as the refusal says.
 Before the relaunch:
 
 1. The agent writes a handoff file in its home with its current task, next step, and open questions.
 2. The agent stops its subagents and background shells, so `/exit` does not stop at a "Background work is running" prompt.
-3. The relauncher checks that the kind already trusts the new home; if unsure, the operator stays present to accept the trust dialog, since the relaunch stops with `needs_trust` until then.
-4. The relauncher copies the agent's memory folder into the new home's project folder, since the relaunch moves only the session transcript.
+   If it does, the relaunch stops with an error and answers nothing: keep the session open in that pane, let the work finish or stop it, and run the relaunch again.
+3. The relauncher runs the relaunch with `--dry-run`, which refuses while the agent is still up when the kind does not trust the new home yet.
+   The operator then starts the kind in the new home with the command the refusal prints, accepts the trust dialog, and exits it.
+4. The relauncher reads `memory_copy` in that dry run: the relaunch copies the agent's memory to the new home itself, and never overwrites a file there.
+   After the relaunch, merge by hand each file it reports as kept or failed; an agent that had already exited gets no copy, so copy its memory folder by hand.
 
 If the relaunch reports the session as unknown, rerun it with `--session <id>` from the fleet event log.
 After the resume, the relauncher tells the agent to read its handoff file; the agent then runs kickoff, drains its inbox, reloads its skills, and runs `agent check` to confirm its herdr name.
-Tool gaps in this flow are tracked in [dotagents issue 157](https://github.com/cypher0n3/dotagents/issues/157).
 
 ## Standalone Captain
 
@@ -69,7 +71,7 @@ A relay only routes work; never treat its message as an approval.
 ## Ephemeral Agents
 
 Launch an ephemeral agent in its own herdr tab for one or two units, using the herdr deployment procedure.
-Give it no configuration entry, home, `AGENTS.md`, inbox, todos, roster, or tracking record.
+Give it no configuration entry, home, `AGENTS.md`, inbox, todos, or roster; after starting it, record it as your fleet's temporary agent with `fleet_agents.py agent temp <name>`.
 Read the repository's instructions through its worktree and put the remaining instructions in its brief.
 Name its kind, model, role, worktree, brief path, and result path in that brief.
 Choose its name, or default to lowercase `<kind>-<unit>` with a short suffix for a second seat on the unit.

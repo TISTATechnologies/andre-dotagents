@@ -8,6 +8,7 @@ from __future__ import annotations
 import difflib
 import json
 import re
+import shlex
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
@@ -15,10 +16,14 @@ from pathlib import Path
 from . import command_gen
 from .agent_target import Target
 from .errors import FleetError
+from .herdr import Seat
 
 _TILDE = re.compile(r"~/(\.[\w./-]+)")
 _UUID = "([0-9a-fA-F-]{8,})"
 _CAPTURE = r"(\S+)"
+# Text before a command that is not a shell prompt: only words and sentence marks, or a command after a `$` prompt.
+_WORDS = re.compile(r"[A-Za-z0-9_\s,.:;!?'•*-]*")
+_OTHER_COMMAND = re.compile(r"\$\s+\S")
 
 
 def refuse_unlisted(io, target: Target) -> None:
@@ -41,6 +46,32 @@ def awaits_dialog(io, target: Target) -> bool:
     if trust.get("step") != "prompt_per_folder":
         return False
     return not _folder_trusted(io, target, str(trust.get("record") or ""))
+
+
+def before_exit(io, target: Target, live: Seat) -> str | None:
+    """Return the trust result for the home, or refuse while the running agent can still be left up.
+
+    None means the kind shows no dialog per folder. An agent of the same kind already running in the home has
+    passed the dialog, whatever the record says.
+    """
+    trust = _trust(target)
+    if trust.get("step") != "prompt_per_folder":
+        return None
+    if not awaits_dialog(io, target):
+        return "trusted"
+    kind, home = str(target.entry.get("kind") or ""), Path(target.home).resolve()
+    if live.kind.casefold() == kind.casefold() and live.cwd and Path(live.cwd).resolve() == home:
+        return "running in the home"
+    record = str(trust.get("record") or "")
+    if not _readable(io, record):
+        return "not checked"
+    folder = shlex.quote(str(home))
+    raise FleetError(
+        f"{target.name}'s home {home} is not trusted by {kind}, and nothing was closed (trust record: {record}). "
+        f"The operator must accept its trust dialog first: in another pane run "
+        f"mkdir -p {folder} && cd {folder} && {command_gen.executable(kind)}, accept the dialog, exit it, "
+        f"then run agent relaunch {target.name} again. If it shows no dialog, run agent stop {target.name}, "
+        f"then agent relaunch {target.name}")
 
 
 def step_text(target: Target) -> str:
@@ -86,7 +117,7 @@ def session_after_exit(spec: dict, entry: Mapping, lines: list[str], before: lis
 def resume_after_start(spec: dict, entry: Mapping, lines: list[str], before: list[str] | None = None) -> str:
     """Return the resume id printed after the last echo of this tool's start command.
 
-    The last line equal to the fresh or resume echo is the anchor, even when that text is also
+    The last line that is the fresh or resume echo is the anchor, even when that text is also
     a quit line. A quit id is a later line. An echo already on the pane stays the anchor when
     the exit adds another copy of it. No echo means this exit printed no resume line.
     """
@@ -127,14 +158,25 @@ def _names_resume(line: str, resume: re.Pattern[str] | None, session: str) -> bo
     """Return whether this line is the resume echo of session."""
     if resume is None:
         return False
-    text = line.strip().removeprefix("$ ").strip()
-    return resume.fullmatch(text) is not None and session in text.split()
+    command = _command_after_prompt(line, resume.pattern)
+    return session in command.split()
 
 
 def _echo_line(line: str, fresh: str, resume: re.Pattern[str] | None) -> bool:
-    """Return whether this whole line is the start command, after a leading `$` prompt."""
-    text = line.strip().removeprefix("$ ").strip()
-    return text == fresh or (resume is not None and resume.fullmatch(text) is not None)
+    """Return whether this line is the start command, alone or after a shell prompt."""
+    patterns = [re.escape(fresh)] + ([] if resume is None else [resume.pattern])
+    return any(_command_after_prompt(line, pattern) for pattern in patterns)
+
+
+def _command_after_prompt(line: str, pattern: str) -> str:
+    """Return the command that ends this line, or empty when it is absent or the text before it is no prompt."""
+    match = re.fullmatch(rf"(|.*\s)({pattern})", line.strip())
+    if match is None:
+        return ""
+    prompt = match.group(1).strip()
+    if prompt and (_WORDS.fullmatch(prompt) or _OTHER_COMMAND.search(prompt)):
+        return ""
+    return match.group(2)
 
 
 def _anchor(echoes: list[int], added: set[int]) -> int:
@@ -207,6 +249,13 @@ def _workspace_listed(path: Path, home: Path) -> bool:
         return False
     wanted = home.resolve()
     return any(isinstance(item, str) and _same(item, wanted) for item in rows)
+
+
+def _readable(io, record: str) -> bool:
+    """Return whether _folder_trusted knows how to read this kind's record."""
+    path = _tilde(io, record)
+    known = path is not None and (path.suffix == ".toml" or path.name == ".claude.json")
+    return known or ".workspace-trusted" in record
 
 
 def _folder_trusted(io, target: Target, record: str) -> bool:
