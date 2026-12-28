@@ -8,7 +8,8 @@
 - Propose wording for approval before editing any SKILL.md, AGENTS.md, AGENTS.override.md, or agent-definition text.
 - Fix all lint findings regardless of source related to your direct work; never suppress them without explicit approval.
 - Use the linter's autofix where it follows the repo's config (e.g. `markdownlint-cli2 --fix <path>`) before fixing findings by hand.
-- For structured data outputs that are saved to a file or meant to be read/interpreted by humans (even in stdout for example), ALWAYS prefer YAML over JSON, NDJSON, etc. whenever possible.
+- For structured data that people read, saved to a file or printed, ALWAYS prefer YAML over JSON, NDJSON, etc. whenever possible.
+- For short data records that only agents read, prefer NDJSON, one record per line, so a record costs one line to read.
 
 ## Commits
 
@@ -35,7 +36,7 @@
   State each fact once, at its one home; cross-reference instead of restating.
   Exception: restate a short rule rather than point to a skill the reader does not already load; when restating several rules from one skill, load that skill instead.
 - **Plain language everywhere.**
-  Plain, direct, imperative wording; no jargon or system-speak, no authoring tics, no poetic prose.
+  Plain, direct, imperative wording that meets ISO 24495-1:2023 plain language; no jargon or system-speak, no authoring tics, no poetic prose.
 - **Token diet all agent-facing prose.**
   Cut anything the reader does not need; brevity is the default.
 - **No invented jargon.**
