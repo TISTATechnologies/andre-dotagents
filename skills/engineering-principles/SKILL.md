@@ -21,6 +21,7 @@ A specified but unbuilt capability is debt with a name, and a capability silentl
 Only the user defers scope.
 When the code proves the better design, change the contract on purpose so all three agree again.
 This holds for any contract, including a rulebook, a spec, or a plan.
+Define each interface between components (an API, a message, a file or configuration format) as a machine-readable contract before the code, using the best-supported contract tooling for the language, and generate or validate the code from that contract.
 
 ### Hold Everything to One High Bar
 
@@ -82,6 +83,11 @@ Prefer open-source, local-first, and self-hostable software wherever possible.
 Upgrade in place over a rebuild, extract reusable libraries, and repair what you have before replacing it.
 Plan around real constraints instead of assuming ideal conditions.
 
+### Track Current Versions
+
+Track current releases instead of pinning versions, so each update picks up fixes and security patches.
+Pin a version only when the user asks for it.
+
 ## Making Decisions
 
 ### Decide From a Short Set of Options
@@ -128,11 +134,11 @@ An acceptance or closure bar cites an owner decision or canon, never an agent's 
 
 ### Keep Units Small and Focused
 
-Keep each task to one focus area or feature, and each unit to one red-green-refactor cycle.
-A unit holds one failing test or gate, one production change in one package or symbol family, one cleanup, and one landing.
+Keep each task to one focus area or feature, and each unit to one seat, one branch, and one red-green-refactor cycle of small commits.
+Dispatch, gate, and land related units together in batches, so the full gate, final review, and landing are paid once per batch, not per unit.
 Split a unit whose brief needs steps before dispatching it.
-Keep work in progress small, and finish open work before starting new work.
-Finished work lands as soon as it passes review and its gate, never held for an unrelated later gate; work that cannot land is fixed or closed, never parked.
+Land each batch as soon as its gate passes, and prepare the follow-on units (briefs, failing tests, file reads) while a batch's gate runs, so the next round starts at once.
+A reviewed unit waits only for its own batch, which closes when its full gate starts; work that cannot land is fixed or closed, never parked.
 Unfinished out-of-scope work stops, and whoever creates a branch or worktree, or directs the agent that did, deletes it once its work lands or closes.
 
 ## Working With the User and Other Agents
@@ -202,13 +208,13 @@ When principles conflict, resolve them in this order:
 
 ### Languages and Stack
 
-- **Languages:** Go or another type-safe, memory-safe, compiled language is primary for serious projects; Python for tests, E2E harnesses, and CI helpers; Bash for automation; Gherkin for acceptance specs; PowerShell where unavoidable.
+- **Languages:** Go or another type-safe, memory-safe, compiled language is primary for serious projects, with Rust where it gives a significant performance gain over Go, such as low-level systems work, not web applications; Python for tests, E2E harnesses, and CI helpers; Bash for automation; Gherkin for acceptance specs; PowerShell where unavoidable.
   Follow the repository's language when it already has one, and do not migrate a codebase unless the user asks.
 - **Go:** Follow `go-developer`, and build static binaries where survivability matters.
 - **Data:** PostgreSQL and SQLite; XDG paths for config, data, and state.
 - **Containers:** Prefer rootless Podman, and use Docker or Kubernetes only where the repository already runs them.
 - **IaC:** Default to Ansible, use Terraform only to bootstrap Ansible, and do not treat Terraform as a second source of truth.
-- **Python:** Keep CI and helper Python standard-library-only with offline unit tests.
+- **Python:** Follow `python-developer`, and keep CI and helper Python standard-library-only with offline unit tests.
 - **Shell:** Format with `shfmt -i 2 -ci` and check with shellcheck.
 
 ### Testing and CI
@@ -219,6 +225,10 @@ Where it is not installed, run it in a container; where neither works, skip the 
 Fake only what the real one cannot do in a test, such as fail on demand or fix time and randomness, and say at the fake why.
 Expose `just ci` as the single full gate in every repository.
 Run checks and gates as the `just-ci` skill directs.
+
+### Build Services for Live Change
+
+When designing or building a long-running service or server, read [references/services.md](references/services.md) first.
 
 ### Configuration Precedence
 
