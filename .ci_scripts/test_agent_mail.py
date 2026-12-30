@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import subprocess
@@ -18,6 +19,7 @@ mail = lib("mail")
 mail_cli = lib("mail_cli")
 herdr = lib("herdr")
 yaml_lite = lib("yamlio").yaml_lite
+caller = importlib.import_module("fleet_config.caller")
 
 SCRIPT = SCRIPTS / "agent_mail.py"
 NOW = 1_797_585_000.0  # 2026-12-18T09:10:00Z
@@ -30,7 +32,8 @@ class MailCase(unittest.TestCase):
     def setUp(self) -> None:
         self.root = make_temp_dir(self)
         self.work = self.root / "work"
-        (self.work / "agents" / "fleetlead").mkdir(parents=True)
+        for home in ("fleetlead", "+builders/builder-1", "+builders/builder-2"):
+            (self.work / "agents" / home).mkdir(parents=True)
         (self.work / "agents" / "fleet-config.yaml").write_text(CONFIG, encoding="utf-8")
         self.env = {"HOME": str(self.root / "home"), "XDG_CONFIG_HOME": str(self.root / "cfg"),
                     "AGENT_WORK_ROOT": str(self.work)}
@@ -38,6 +41,8 @@ class MailCase(unittest.TestCase):
         self.clock = NOW
         self.agents = [agent("w1:p1", "fleetlead", workspace_id="w1")]
         self.herdr_calls: list[list[str]] = []
+        self.notices: list[tuple[str, str, str, bool]] = []
+        self.notice_result: tuple[bool, str] = (True, "")
 
     def herdr_run(self, argv: list[str]) -> str:
         self.herdr_calls.append(argv)
@@ -48,9 +53,15 @@ class MailCase(unittest.TestCase):
             return '{"result": {"workspaces": [{"workspace_id": "w1", "label": "Atlas"}]}}'
         raise herdr.HerdrUnavailable("herdr not found in PATH")
 
+    def notify(self, recipient: str, sender: str, text: str, external: bool) -> tuple[bool, str]:
+        """Stand in for the safe-send gate, which needs a live herdr pane; record the call and return the result."""
+        self.notices.append((recipient, sender, text, external))
+        return self.notice_result
+
     def mail(self, *argv: str) -> tuple[int, str, str]:
         return call_main(mail_cli.main, list(argv), lambda out, err: mail_cli.Io(
-            env=self.env, cwd=self.cwd, now=lambda: self.clock, out=out, err=err, herdr_run=self.herdr_run))
+            env=self.env, cwd=self.cwd, now=lambda: self.clock, out=out, err=err, herdr_run=self.herdr_run,
+            notifier=self.notify))
 
     def inbox(self, name: str = "fleetlead") -> Path:
         lane = "+builders/" if name.startswith("builder") else ""
@@ -63,18 +74,18 @@ class MailCase(unittest.TestCase):
 
 
 class SendTests(MailCase):
-    def test_send_writes_front_matter_and_creates_missing_paths(self) -> None:
+    def test_send_writes_front_matter_and_creates_the_missing_inbox(self) -> None:
         code, out, err = self.mail("send", "Builder-1", "--from", "fleetlead", "--subject", "Review needed",
                                    "--text", "Please review.\\nThanks.")
         self.assertEqual(code, 0, err)
         result = yaml_lite.loads(out)
         inbox = self.inbox("builder-1")
         self.assertEqual(result, {"id": "20261218T091000Z-FleetLead",
-                                  "path": str(inbox / "20261218T091000Z-FleetLead.md")})
+                                  "path": str(inbox / "20261218T091000Z-FleetLead.md"), "notified": True})
         self.assertEqual((inbox / "20261218T091000Z-FleetLead.md").read_text(encoding="utf-8"),
                          '---\nfrom: "FleetLead@myfleet"\nto: "builder-1"\nsent: "2026-12-18T09:10:00Z"\n'
                          'subject: "Review needed"\n---\nPlease review.\nThanks.\n')
-        for path in (inbox.parent, inbox, inbox / "read", inbox / ".gitignore"):
+        for path in (inbox, inbox / "read", inbox / ".gitignore"):
             self.assertIn(f"Note: created {path}\n", err)
         self.assertIn("Note: read Builder-1 as builder-1", err)
         self.assertIn("Note: read fleetlead as FleetLead", err)
@@ -171,9 +182,9 @@ class SendTests(MailCase):
     def test_dry_run_changes_nothing(self) -> None:
         code, out, err = self.mail("send", "builder-2", "--from", "fleetlead", "--text", "x", "--dry-run")
         self.assertEqual(code, 0, err)
-        self.assertIn(f"Note: would create {self.inbox('builder-2').parent}", err)
+        self.assertIn(f"Note: would create {self.inbox('builder-2')}", err)
         self.assertEqual(yaml_lite.loads(out)["dry_run"], True)
-        self.assertFalse((self.work / "agents" / "+builders").exists())
+        self.assertFalse(self.inbox("builder-2").exists())
 
 
 class ListReadDeleteTests(MailCase):
@@ -431,7 +442,8 @@ class ScriptTests(MailCase):
     def test_a_document_sends_several_messages_after_checking_all(self) -> None:
         document = self.root / "ops.yaml"
         document.write_text('- send:\n    agent: "fleetlead"\n    from: "fleetlead"\n    text: "one"\n'
-                            '- send:\n    to: "builder-1"\n    from: "fleetlead"\n    body: "two"\n', encoding="utf-8")
+                            '    no-notify: true\n- send:\n    to: "builder-1"\n    from: "fleetlead"\n'
+                            '    body: "two"\n    no-notify: true\n', encoding="utf-8")
         result = self.run_script("--input", str(document))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([entry["status"] for entry in yaml_lite.loads(result.stdout)["operations"]], ["done", "done"])
@@ -462,6 +474,35 @@ class DeliverTests(MailCase):
         self.assertEqual(mail.front_matter("no front matter"), (None, "no front matter"))
         self.assertEqual(mail.front_matter("---\nunclosed"), (None, "---\nunclosed"))
         self.assertEqual(mail.front_matter("---\n- a\n---\nx"), (None, "---\n- a\n---\nx"))
+
+
+class CallerSourceTests(MailCase):
+    """current_agent reads every caller source through the shared resolver (skills/_lib/fleet_config/caller.py)."""
+
+    def test_the_environment_names_an_agent_outside_its_folder(self) -> None:
+        self.send("builder-1", "--from", "fleetlead", "--text", "x")
+        self.env["AGENT_FLEET_AGENT"] = "builder-1"
+        code, out, err = self.mail("list")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Note: defaulted AGENT to builder-1", err)
+        self.assertEqual(len(yaml_lite.loads(out)["items"]), 1)
+
+    def test_the_environment_and_the_agent_folder_disagree_and_are_refused(self) -> None:
+        self.cwd = self.work / "agents" / "fleetlead"
+        self.env["AGENT_FLEET_AGENT"] = "builder-1"
+        code, _, err = self.mail("list")
+        self.assertEqual(code, 2)
+        self.assertIn("the caller sources disagree", err)
+        self.assertIn("AGENT_FLEET_AGENT: builder-1", err)
+        self.assertIn("agent folder: FleetLead", err)
+
+    def test_a_note_prints_when_herdr_cannot_name_the_pane(self) -> None:
+        self.env["HERDR_PANE_ID"] = "w1:p1"
+        with mock.patch.object(caller.shutil, "which", return_value=None):
+            code, _, err = self.mail("list")
+        self.assertEqual(code, 2)
+        self.assertIn("Note: herdr could not name pane w1:p1; skipped", err)
+        self.assertIn("no inbox", err)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TextIO
 
-from . import cli_tolerance, fleet_config, mail, yaml_lite
+from . import cli_tolerance, fleet_config, mail, mail_notice, yaml_lite
 from .errors import EXIT_ERROR
 from .herdr import Herdr, HerdrUnavailable, Runner, caller_pane, inside, workspace_of
 
@@ -40,6 +40,7 @@ class Io:
     out: TextIO
     err: TextIO
     herdr_run: Runner
+    notifier: mail_notice.Notifier = mail_notice.send_through_gate
 
 
 @dataclass
@@ -66,9 +67,18 @@ class Call:
         return key
 
     def current_agent(self) -> str | None:
-        """Return the agent whose folder the current directory is in, or None."""
-        found = self.config.infer_agent(self.io.cwd)
-        return mail.match_key(self.config, found) if found else None
+        """Return the agent every caller source names, or None when no source answers.
+
+        Sources that disagree are a usage error; a source that cannot answer is skipped with a note.
+        """
+        try:
+            caller = fleet_config.resolve_caller(self.config, self.io.env, self.io.cwd)
+        except fleet_config.FleetConfigError as error:
+            self.usage(str(error))
+            return None
+        for note in caller.notes:
+            print(note, file=self.io.err)
+        return mail.match_key(self.config, caller.name) if caller.name else None
 
 
 def build_parser() -> cli_tolerance.TolerantParser:
@@ -85,6 +95,10 @@ def build_parser() -> cli_tolerance.TolerantParser:
     send.add_argument("--subject", help="A short subject line")
     send.add_argument("--from", dest="sender", metavar="NAME[@FLEET]",
                       help="The sender (default: the agent folder you are in, else your herdr pane's name)")
+    send.add_argument("--no-notify", action="store_true",
+                      help="Do not tell the recipient about the new item (default: send a notice)")
+    send.add_argument("--notify-envoy", action="store_true",
+                      help="Send the notice even when the recipient is an envoy, which is skipped by default")
     listing = commands.add_parser("list", help="List an inbox's unread items, oldest first; --all adds read/")
     listing.add_argument("agent", nargs="?", metavar="AGENT", help="Whose inbox (default: the agent folder you are in)")
     cli_tolerance.output.add_output_switches(listing)
@@ -135,6 +149,8 @@ def _prepare_send(call: Call) -> Callable[[], dict]:
         call.usage("the following arguments are required: AGENT")
     if args.text is None and args.file is None:
         call.usage("one of the arguments --text --file is required")
+    if args.no_notify and args.notify_envoy:
+        call.usage("--notify-envoy and --no-notify contradict each other; give one")
     recipient = call.key(given)
     sender = _sender(call)
     text = _text(call)
@@ -143,8 +159,18 @@ def _prepare_send(call: Call) -> Callable[[], dict]:
         path = mail.deliver(call.config, recipient, sender, text, subject=args.subject, now=call.io.now(),
                             notes=call.io.err, dry_run=args.dry_run)
         shown = {"id": path.stem, "path": str(path)}
-        return {**shown, "dry_run": True} if args.dry_run else shown
+        return {**shown, "dry_run": True} if args.dry_run else {**shown, **_notice(call, recipient, sender, path)}
     return write
+
+
+def _notice(call: Call, recipient: str, sender: str, path: Path) -> dict:
+    """Tell the recipient about the delivered item, unless skipped; the item stays delivered whatever happens."""
+    args = call.args
+    reason = mail_notice.skip_reason(call.config, recipient, no_notify=args.no_notify, notify_envoy=args.notify_envoy)
+    if reason is not None:
+        return {"notified": False, "notify_reason": reason}
+    text = mail_notice.notice_text(sender, args.subject, path)
+    return mail_notice.result(call.io.notifier, recipient, sender, text, not inside(call.io.env))
 
 
 def _text(call: Call) -> str:
