@@ -8,7 +8,8 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-from . import admiral_role, board, content, excerpt, captain_capacity, captain_tick, noidle, noidle_log, notify, sender
+from . import (admiral_role, board, content, excerpt, captain_capacity, captain_find, captain_tick, noidle, noidle_log,
+               notify, sender)
 from .captain_cards import card_entry, ensure_fleet_log, notify_card
 from .errors import FleetError
 from .herdr import unique_named_seat
@@ -45,20 +46,14 @@ def check_captain(ctx: captain_tick.Context, captain: dict) -> list[Entry]:
     check = ctx.outcome_checks.get(name)
     if not check:
         return _check_hung_unwoken(ctx, captain)
-    capacity = ctx.capacity if ctx.capacity is not None else captain_capacity.read(ctx, [])
-    full = capacity.full or bool(captain_capacity.working_cap(
-        ctx.policy, sum(1 for seat in captain_tick.scope(ctx, captain) if seat.state == WORKING)))
-    if full and check["reason"] != noidle.HUNG_UNWOKEN:
+    if captain_find.workers_unknown(ctx, captain):
+        return [_unknown_workers(ctx, captain)]
+    if _fleet_full(ctx, captain) and check["reason"] != noidle.HUNG_UNWOKEN:
         return _reset(ctx, captain, check, "fleet full")
     if ctx.now < float(check["due"]) and not check.get("violation"):
         return _retry_hung_card(ctx, captain, check)
     try:
-        tasks = board.load_board_or_good(ctx.board)[0]
-        cards = fleet_cards(ctx.decisions.fleet_log(captain["work_area"]))
-        working = sum(1 for seat in captain_tick.scope(ctx, captain) if seat.state == WORKING)
-        outcome = captain_outcome(check, tasks, cards, name, working)
-        if working >= ctx.policy["gates"]["min_other_agents_working"] and check["reason"] != noidle.HUNG_UNWOKEN:
-            outcome = outcome or "minimum working agents reached"
+        tasks, outcome = _outcome(ctx, captain, check)
     except FleetError as error:
         return [Entry(time=ctx.time, decision="error", captain=name, skip_reason=f"no-idle check: {error}")]
     if outcome:
@@ -66,6 +61,36 @@ def check_captain(ctx: captain_tick.Context, captain: dict) -> list[Entry]:
     if check.get("violation") and not noidle.hung(ctx, name):
         return []
     return _miss(ctx, captain, check, board_digest(tasks))
+
+
+def _unknown_workers(ctx: captain_tick.Context, captain: dict) -> Entry:
+    """Return the skip entry for a captain whose worker count cannot be known, carrying the reason as a warning."""
+    return Entry(time=ctx.time, decision="skip", captain=captain["name"],
+                 skip_reason="no-idle check: worker count unknown",
+                 warnings=captain_find.worker_workspaces(ctx, captain)[1]
+                 or [captain_find.worker_conflict(ctx, captain)])
+
+
+def _working(ctx: captain_tick.Context, captain: dict) -> int:
+    """Return how many of the captain's seats are working."""
+    return sum(1 for seat in captain_tick.scope(ctx, captain) if seat.state == WORKING)
+
+
+def _fleet_full(ctx: captain_tick.Context, captain: dict) -> bool:
+    """Return whether the fleet is at capacity or the captain's working seats reach the working cap."""
+    capacity = ctx.capacity if ctx.capacity is not None else captain_capacity.read(ctx, [])
+    return capacity.full or bool(captain_capacity.working_cap(ctx.policy, _working(ctx, captain)))
+
+
+def _outcome(ctx: captain_tick.Context, captain: dict, check: dict) -> tuple[list, str]:
+    """Return the board's tasks and the check's outcome ('' when none); raise FleetError on an unreadable source."""
+    tasks = board.load_board_or_good(ctx.board)[0]
+    cards = fleet_cards(ctx.decisions.fleet_log(captain["work_area"]))
+    working = _working(ctx, captain)
+    outcome = captain_outcome(check, tasks, cards, captain["name"], working)
+    if working >= ctx.policy["gates"]["min_other_agents_working"] and check["reason"] != noidle.HUNG_UNWOKEN:
+        outcome = outcome or "minimum working agents reached"
+    return tasks, outcome
 
 
 def hung_notice(ctx: captain_tick.Context, name: str) -> notify.Notice:
